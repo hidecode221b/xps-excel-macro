@@ -87,6 +87,8 @@ End Type
 
 
     Dim screenLockCount As Integer  ' >0 while debugAll's batch loop is in progress; RestoreAppState must not restore ScreenUpdating/EnableEvents until it's back at 0
+    Dim screenHold As Boolean       ' v9.11: True while a CLAM2 run keeps the screen frozen; ScreenOff acts only then (or while screenLockCount > 0)
+    Const keepScreenLive As Boolean = False ' v9.11: set True only to watch the sheets update while stepping through the code (developer use)
     Dim compRepairList As String    ' v9.07: "|name|" list of comparison workbooks that opened with a hidden window (saved by an older "comp" run); only these are re-saved, to repair them
     Dim highpe() As Variant, ratio() As Variant, bediff() As Variant, strl() As Variant, backSlash As String, wbpath As String, numRun As Integer
     
@@ -142,6 +144,11 @@ Sub CLAM2()
     sftfit = 10
     sftfit2 = 5
     
+    ' v9.11: freeze the screen for the whole run, nested runs included
+    ' (calls of CLAM2 with testMacro = "debug"). See ScreenOff.
+    screenHold = True
+    Call ScreenOff
+    
     Call SheetNameAnalysis
     If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
     
@@ -164,6 +171,7 @@ Sub SheetNameAnalysis()
         'CreateFolderinMacOffice2016 ("MyExcelFolder" & backSlash & "Data" & backSlash & "hideki" & backSlash & "XPS" & backSlash)
         If FileOrFolderExistsOnMac(direc & "UD.xlsx") = False Then
             TimeCheck = MsgBox("Place the database files into the location: " & direc, 4, "No database files exist")
+            Call ScreenOff
             If TimeCheck = 6 Then
                 
             End If
@@ -182,14 +190,17 @@ Sub SheetNameAnalysis()
         If Len(Dir(direc + "UD.xlsx")) = 0 Then
             Application.DisplayAlerts = False
             Workbooks.Add
+            Call ScreenOff
             Call UDsamples
             ActiveWorkbook.SaveAs Filename:=direc & "UD.xlsx", FileFormat:=xlOpenXMLWorkbook
+            Call ScreenOff
             ActiveWorkbook.Close
             Application.DisplayAlerts = True
         End If
     Else
         If Workbooks.Count = 0 Then
             TimeCheck = MsgBox("Database Not Found in " + direc + "!" + vbCrLf + "Would you like to continue and create directory?", 4, "Database error")
+            Call ScreenOff
             
             If TimeCheck = 6 Then
                 On Error GoTo DeadInTheWater1
@@ -201,8 +212,10 @@ Sub SheetNameAnalysis()
                 Next q
                 
                 Workbooks.Add
+                Call ScreenOff
                 Call UDsamples
                 ActiveWorkbook.SaveAs Filename:=direc & "UD.xlsx", FileFormat:=xlOpenXMLWorkbook
+                Call ScreenOff
                 ActiveWorkbook.Close
             Else
                 End 'Call GetOut
@@ -215,6 +228,7 @@ DeadInTheWater1:
             If InStr(1, ActiveSheet.Name, "Fit_") > 0 Then
 DeadInTheWater2:
                 TimeCheck = MsgBox("Database Not Found in " + direc + "!" + vbCrLf + "Would you like to continue?", 4, "Database error")
+                Call ScreenOff
                 If TimeCheck = 6 Then
                     ElemX = ""
                     On Error GoTo DeadInTheWater1
@@ -226,8 +240,10 @@ DeadInTheWater2:
                     Next q
                     
                     Workbooks.Add
+                    Call ScreenOff
                     Call UDsamples
                     ActiveWorkbook.SaveAs Filename:=direc & "UD.xlsx", FileFormat:=51
+                    Call ScreenOff
                     ActiveWorkbook.Close
                 Else
                     End 'Call GetOut
@@ -245,10 +261,8 @@ DeadInTheWater3:
     End If
     
     Call Initial
-    If testMacro <> "debug" Then
-        Application.ScreenUpdating = False
-        Application.EnableEvents = False
-    End If
+    Call ScreenOff
+    If testMacro <> "debug" Then Application.EnableEvents = False
     ' Reverted to Automatic (was changed to Manual "for speed" in a prior pass,
     ' spanning the whole pipeline until GetOut/RestoreAppState). That broke
     ' debugAll batching relative to the known-working baseline: this pipeline is
@@ -478,6 +492,7 @@ DeadInTheWater3:
             strSheetGraphName = "Graph_" + strSheetDataName
             Call GetAutoScale
             If StrComp(mid$(strErr, 1, 3), "err", 1) = 0 Then MsgBox ("Error in range: " & mid$(strErr, 4, Len(strErr) - 3))
+            Call ScreenOff
             ActiveWorkbook.Save
             If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf StrComp(LCase(mid$(Cells(1, 1).Value, 1, 3)), "leg", 1) = 0 Then
@@ -685,6 +700,7 @@ DeadInTheWater3:
     Else
         If InStr(ActiveWorkbook.Name, ".") < 1 Then
             flag = Application.Dialogs(xlDialogSaveAs).Show
+            Call ScreenOff
             If flag = False Then
                 TimeCheck = MsgBox("Save the file with the extension: xlsx!", vbExclamation)
                 End
@@ -724,6 +740,7 @@ DeadInTheWater3:
     Application.DisplayAlerts = False
     If Len(ActiveWorkbook.Path) < 2 Then
         Application.Dialogs(xlDialogSaveAs).Show
+        Call ScreenOff
     Else
         On Error GoTo Error1
         wbpath = ActiveWorkbook.Path
@@ -762,6 +779,7 @@ DeadInTheWater3:
         ' batch csv/xlsx processing, never had this call here at all -
         ' restored to match it exactly).
         ActiveWorkbook.SaveAs Filename:=wbpath + backSlash + wb, FileFormat:=xlOpenXMLWorkbook
+        Call ScreenOff
     End If
     Application.DisplayAlerts = True
     ' Windows Excel silently resets ScreenUpdating/EnableEvents to True after
@@ -774,10 +792,8 @@ DeadInTheWater3:
     ' was fully visible on Windows regardless of the ScreenUpdating=False set
     ' earlier in this same Sub. Re-assert it now (skip in "debug" mode, same
     ' as RestoreAppState/ElemXPS).
-    If mid$(testMacro, 1, 5) <> "debug" Then
-        Application.ScreenUpdating = False
-        Application.EnableEvents = False
-    End If
+    Call ScreenOff
+    If mid$(testMacro, 1, 5) <> "debug" Then Application.EnableEvents = False
     Exit Sub
 Error1:
     ' Previously just Err.Clear then End Sub: that skipped the
@@ -817,6 +833,7 @@ Error1:
     Application.DisplayAlerts = True
     Err.Clear
     If mid$(testMacro, 1, 5) <> "debug" Then MsgBox "Could not save """ & wb & """ as .xlsx (SaveAs failed" & IIf(Application.OperatingSystem Like "*Mac*", " - check that Excel has file access permission for this folder on this Mac", "") & "). Stopping here so the original file is not modified.", vbExclamation
+    Call ScreenOff
     strErr = "errSaveAsFailed"
 End Sub
 
@@ -829,10 +846,8 @@ Sub TargetDataAnalysis()
     ' identified), this guarantees both are off before KeBL's own InputBox,
     ' PlotCLAM2, and ElemXPS's InputBox run - closing the gap reported as
     ' "still updating before the element dialog" even after the SaveAs fix.
-    If mid$(testMacro, 1, 5) <> "debug" Then
-        Application.ScreenUpdating = False
-        Application.EnableEvents = False
-    End If
+    Call ScreenOff
+    If mid$(testMacro, 1, 5) <> "debug" Then Application.EnableEvents = False
 
     If InStr(strMode, "E/eV") > 0 Then          ' Manually imported data analsysis
         Do
@@ -1269,22 +1284,14 @@ Sub PlotCLAM2()
         End If
     End If
     
-    Charts.Add
+    Call AddEmbeddedChart(strSheetGraphName)
     ActiveChart.ChartType = xlXYScatterLinesNoMarkers 'xlXYScatterSmoothNoMarkers
     ActiveChart.SetSourceData Source:=dataBGraph, PlotBy:=xlColumns
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetGraphName
-    ' Charts.Add creates the new chart on its own temporary chart sheet, and
-    ' .Location Where:=xlLocationAsObject then moves/embeds it onto this
-    ' worksheet - that move is, like SaveAs and a modal dialog elsewhere in
-    ' this pipeline, one of the few operations Windows Excel silently resets
-    ' ScreenUpdating/EnableEvents to True for. Everything from here (series
-    ' naming, axis scaling/titles, the second BE/KE chart below) ran fully
-    ' visible regardless of the ScreenUpdating=False set earlier, so
-    ' re-assert immediately after each Location call.
-    If mid$(testMacro, 1, 5) <> "debug" Then
-        Application.ScreenUpdating = False
-        Application.EnableEvents = False
-    End If
+    ' Charts are embedded directly by AddEmbeddedChart (v9.11): the old
+    ' Charts.Add + .Location built each chart on a full-window chart sheet
+    ' first and reset ScreenUpdating on Windows. Keep the screen frozen.
+    Call ScreenOff
+    If mid$(testMacro, 1, 5) <> "debug" Then Application.EnableEvents = False
     ActiveChart.SeriesCollection(1).Name = ActiveWorkbook.Name  '"BE graph"
     ActiveChart.ChartTitle.Delete
     
@@ -1311,16 +1318,13 @@ Sub PlotCLAM2()
 
     If StrComp(strl(1), "Be", 1) = 0 Or StrComp(strl(1), "Po", 1) = 0 Then GoTo SkipGraph2
     
-    Charts.Add
+    Call AddEmbeddedChart(strSheetGraphName)
     ActiveChart.ChartType = xlXYScatterLinesNoMarkers 'xlXYScatterSmoothNoMarkers
     ActiveChart.SetSourceData Source:=dataKGraph, PlotBy:=xlColumns
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetGraphName
     ' Same Location-triggered ScreenUpdating/EnableEvents reset as the BE
     ' graph above - re-assert again for this KE graph.
-    If mid$(testMacro, 1, 5) <> "debug" Then
-        Application.ScreenUpdating = False
-        Application.EnableEvents = False
-    End If
+    Call ScreenOff
+    If mid$(testMacro, 1, 5) <> "debug" Then Application.EnableEvents = False
     ActiveChart.SeriesCollection(1).Name = ActiveWorkbook.Name  '"KE graph"
     ActiveChart.ChartTitle.Delete
 
@@ -1449,6 +1453,7 @@ End Sub
 Sub ElemXPS()
     Dim xpsoffset As Integer, aesoffset As Integer, asf As String, oriXPSFactors As Integer, rtoe As Single
     Dim Fname As Variant, Record As Variant, C1 As Variant, C2 As Variant, C3 As Variant, Elem As String, strTest As String
+    Dim wbUD As Workbook, udErr As Long
     
     xpsoffset = 0
     
@@ -1466,10 +1471,8 @@ CheckElemAgain:
         ' set at the top of SheetNameAnalysis. Re-assert it now that the only
         ' dialog in this pipeline is closed (skip in "debug" mode, same as
         ' RestoreAppState, so stepping through code still shows live updates).
-        If mid$(testMacro, 1, 5) <> "debug" Then
-            Application.ScreenUpdating = False
-            Application.EnableEvents = False
-        End If
+        Call ScreenOff
+        If mid$(testMacro, 1, 5) <> "debug" Then Application.EnableEvents = False
     End If
 
     If ElemD <> "False" Then
@@ -1523,43 +1526,50 @@ CheckElemAgain:
     xpsoffset = 2
     strCasa = "User Defined"
 
+    ' v9.11: UD.xlsx is read through a workbook reference with its window
+    ' hidden, never activated - opening and activating it showed its window
+    ' (and reset ScreenUpdating) on Windows. When UD.xlsx was already open,
+    ' the old code also left it as the active workbook.
+    Set wbUD = Nothing
     If Not WorkbookOpen("UD.xlsx") Then
         graphexist = 0
-        Workbooks.Open Fname
-        Workbooks("UD.xlsx").Activate
-        If Err.Number > 0 Then
-            MsgBox "Error in " & Fname, vbOKOnly, "Error code: " & Err.Number
-            Call GetOut
-            If Len(strErr) > 0 Then Exit Sub
-        ElseIf StrComp(ActiveWorkbook.Name, "UD.xlsx", 1) <> 0 Then
-            MsgBox "Error in " & Fname
+        On Error Resume Next
+        Set wbUD = Workbooks.Open(Fname, UpdateLinks:=0, ReadOnly:=True)
+        udErr = Err.Number
+        If Not wbUD Is Nothing Then wbUD.Windows(1).Visible = False
+        On Error GoTo 0
+        Call ScreenOff
+        Call ScreenOff
+        If udErr > 0 Or wbUD Is Nothing Then
+            MsgBox "Error in " & Fname, vbOKOnly, "Error code: " & udErr
+            Call ScreenOff
             Call GetOut
             If Len(strErr) > 0 Then Exit Sub
         End If
     Else
-        Workbooks("UD.xlsx").Activate
+        Set wbUD = Workbooks("UD.xlsx")
         graphexist = 1
     End If
 
-    If ExistSheet("XPS") Then
-        Workbooks("UD.xlsx").Sheets("XPS").Activate
-        iRow = ActiveSheet.UsedRange.Rows.Count
-        If iRow = 0 Then iRow = 1
+    If ExistSheetInWb(wbUD, "XPS") Then
+        With wbUD.Sheets("XPS")
+            iRow = .UsedRange.Rows.Count
+            If iRow = 0 Then iRow = 1
+            C2 = .Range(.Cells(1, 1), .Cells(1, 1).Offset(iRow - 1, 3)).Value
+        End With
         
-        C2 = Range(Cells(1, 1), Cells(1, 1).Offset(iRow - 1, 3)) '
-        
-        If mid$(Cells(1, 4).Value, 1, 1) = "R" Then
+        If mid$(C2(1, 4), 1, 1) = "R" Then
             asf = "RSF"  ' Relative Sensitivity factors
-        ElseIf mid$(Cells(1, 4).Value, 1, 1) = "A" Then
+        ElseIf mid$(C2(1, 4), 1, 1) = "A" Then
             asf = "ASF"  ' Absolute Sensitivity factors: no PI cross-section normalization
-        ElseIf mid$(Cells(1, 4).Value, 1, 1) = "P" Then
+        ElseIf mid$(C2(1, 4), 1, 1) = "P" Then
             asf = "PSF"  ' Photo-ionization Sensitivity factors : ignore database, use WebCross data only
         Else
             asf = "ASF"
         End If
         
         If graphexist = 0 Then
-            Workbooks("UD.xlsx").Close False
+            wbUD.Close False
         End If
         If ExistSheet(strSheetGraphName) Then
             Set sheetGraph = Worksheets(strSheetGraphName)
@@ -1567,7 +1577,7 @@ CheckElemAgain:
         End If
     Else
         If graphexist = 0 Then
-            Workbooks("UD.xlsx").Close False
+            wbUD.Close False
         End If
         Call GetOut
         If Len(strErr) > 0 Then Exit Sub
@@ -1641,6 +1651,7 @@ CheckElemAgain:
                         Exit Sub
                     Else
                         TimeCheck = MsgBox(Elem + " : No such an element in database!", vbExclamation, "Input error")
+                        Call ScreenOff
                         GoTo CheckElemAgain
                     End If
                 End If
@@ -1678,6 +1689,7 @@ CheckElemAgain:
                     Exit Sub
                 Else
                     TimeCheck = MsgBox(Elem + " : No such an element in database!", vbExclamation, "Input error")
+                    Call ScreenOff
                     GoTo CheckElemAgain
                 End If
             End If
@@ -1709,6 +1721,7 @@ CheckElemAgain:
         
         If Dir(Fname) = vbNullString Then
             TimeCheck = MsgBox("File Not Found in " + Fname + "!", vbExclamation, "Database error")
+            Call ScreenOff
             Call GetOut
             If Len(strErr) > 0 Then Exit Sub
         End If
@@ -1862,32 +1875,40 @@ SkipXPSnumZero:
     Fname = direc + "UD.xlsx"
     strAES = "User Defined"
 
+    ' v9.11: UD.xlsx is read through a workbook reference with its window
+    ' hidden, never activated - opening and activating it showed its window
+    ' (and reset ScreenUpdating) on Windows. When UD.xlsx was already open,
+    ' the old code also left it as the active workbook.
+    Set wbUD = Nothing
     If Not WorkbookOpen("UD.xlsx") Then
         graphexist = 0
-        Workbooks.Open Fname
-        Workbooks("UD.xlsx").Activate
-        If Err.Number > 0 Then
-            MsgBox "Error in " & Fname, vbOKOnly, "Error code: " & Err.Number
-            Call GetOut
-            If Len(strErr) > 0 Then Exit Sub
-        ElseIf StrComp(ActiveWorkbook.Name, "UD.xlsx", 1) <> 0 Then
-            MsgBox "Error in " & Fname
+        On Error Resume Next
+        Set wbUD = Workbooks.Open(Fname, UpdateLinks:=0, ReadOnly:=True)
+        udErr = Err.Number
+        If Not wbUD Is Nothing Then wbUD.Windows(1).Visible = False
+        On Error GoTo 0
+        Call ScreenOff
+        Call ScreenOff
+        If udErr > 0 Or wbUD Is Nothing Then
+            MsgBox "Error in " & Fname, vbOKOnly, "Error code: " & udErr
+            Call ScreenOff
             Call GetOut
             If Len(strErr) > 0 Then Exit Sub
         End If
     Else
-        Workbooks("UD.xlsx").Activate
+        Set wbUD = Workbooks("UD.xlsx")
         graphexist = 1
     End If
 
-    If ExistSheet("AES") Then
-        Workbooks("UD.xlsx").Sheets("AES").Activate
-        iRow = ActiveSheet.UsedRange.Rows.Count
-        If iRow = 0 Then iRow = 1
-        C2 = Range(Cells(1, 1), Cells(1, 1).Offset(iRow - 1, 3 + aesoffset))
+    If ExistSheetInWb(wbUD, "AES") Then
+        With wbUD.Sheets("AES")
+            iRow = .UsedRange.Rows.Count
+            If iRow = 0 Then iRow = 1
+            C2 = .Range(.Cells(1, 1), .Cells(1, 1).Offset(iRow - 1, 3 + aesoffset)).Value
+        End With
         
         If graphexist = 0 Then
-            Workbooks("UD.xlsx").Close False
+            wbUD.Close False
         End If
         
         If ExistSheet(strSheetGraphName) Then
@@ -1896,7 +1917,7 @@ SkipXPSnumZero:
         End If
     Else
         If graphexist = 0 Then
-            Workbooks("UD.xlsx").Close False
+            wbUD.Close False
         End If
         Call GetOut
         If Len(strErr) > 0 Then Exit Sub
@@ -1926,6 +1947,7 @@ SkipXPSnumZero:
                         Exit Sub
                     Else
                         TimeCheck = MsgBox(Elem + " : No such an element in database!", vbExclamation, "Input error")
+                        Call ScreenOff
                         GoTo CheckElemAgain
                     End If
                 End If
@@ -2290,6 +2312,7 @@ Sub PlotChem()
         
         If Dir(Fname) = vbNullString Then
             TimeCheck = MsgBox("File Not Found in " + Fname + "!", vbExclamation, "Database error")
+            Call ScreenOff
             Call GetOut
             If Len(strErr) > 0 Then Exit Sub
         End If
@@ -2322,6 +2345,7 @@ Sub PlotChem()
     
     If numChemFactors = 0 Then
         TimeCheck = MsgBox("No data in " + Fname + "!", vbExclamation, "Database error")
+        Call ScreenOff
         Call GetOut
         If Len(strErr) > 0 Then Exit Sub
     End If
@@ -2501,12 +2525,14 @@ Sub GetCompare()
             
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("xlsx")
+        Call ScreenOff
     Else
         If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
                 ChDrive mid$(ActiveWorkbook.Path, 1, 1)
                 ChDir ActiveWorkbook.Path
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
+        Call ScreenOff
     End If
     ' GetOpenFilename with MultiSelect:=True can return a bare String instead of
     ' a 1-element array when exactly one file is picked; normalize so IsArray
@@ -2516,6 +2542,7 @@ Sub GetCompare()
     If IsArray(OpenFileName) Then
         If UBound(OpenFileName) + cmp > CInt(para / 3) Then
             TimeCheck = MsgBox("Stop a comparison because you select too many files: " & (UBound(OpenFileName) + ncomp - (ncomp - cmp)) & " over the total limit: " & CInt(para / 3), vbExclamation)
+            Call ScreenOff
             Cells(1, 4 + (cmp * 3)).Value = vbNullString
             Call GetOut
             If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
@@ -2589,10 +2616,65 @@ Sub RestoreAppState()
 ' on between files; only debugAll's own final restore after the whole batch
 ' finishes is allowed to actually turn it back on.
     If mid$(testMacro, 1, 5) <> "debug" And screenLockCount <= 0 Then
+        screenHold = False
         Application.ScreenUpdating = True
         Application.EnableEvents = True
     End If
     Application.Calculation = xlCalculationAutomatic
+End Sub
+
+Sub ScreenOff()
+' v9.11: keeps the screen frozen while a run is in progress. Windows Excel
+' turns ScreenUpdating back on by itself after a SaveAs, a dialog (InputBox,
+' MsgBox, file picker), Workbooks.Open/Add/Activate and a Solver solve, and
+' nothing switched it off again in the runs that set testMacro = "debug"
+' (nested CLAM2 runs and every batch file), because every re-assert was
+' skipped in "debug" mode (kept for stepping through the code). ScreenOff is
+' called after each of those operations and acts whenever a run holds the
+' screen (screenHold, set at the top of CLAM2) or a batch lock is taken,
+' debug or not. RestoreAppState clears screenHold when it really restores the
+' screen, so a ScreenOff after that (a closing message) changes nothing. Only
+' ScreenUpdating is touched: Excel restores it by itself when the macro ends,
+' so a stray call can never leave the screen frozen. Set the constant
+' keepScreenLive = True to watch the sheets while stepping through the code.
+    If keepScreenLive Then Exit Sub
+    If screenHold Or screenLockCount > 0 Then
+        If Application.ScreenUpdating Then Application.ScreenUpdating = False
+    End If
+End Sub
+
+Sub AddEmbeddedChart(ByVal sheetName As String, Optional ByVal emptyChart As Boolean = False)
+' v9.11: replaces "Charts.Add ... ActiveChart.Location Where:=xlLocationAsObject,
+' Name:=sheetName". Charts.Add first builds the chart on a new full-window
+' chart sheet and activates it, and Windows Excel paints that chart sheet even
+' with ScreenUpdating off, so every chart flashed across the whole window
+' before .Location moved it onto its worksheet. Shapes.AddChart makes the same
+' chart (from the active sheet's selection, as Charts.Add does) directly as an
+' embedded chart, so no chart sheet ever appears. On return the target sheet
+' is active and the new chart is ActiveChart, exactly as after .Location, so
+' the lines that follow (ChartType, SetSourceData, series, ChartObjects(n)
+' sizing) work unchanged.
+' emptyChart = True replaces "ActiveWorkbook.Charts.Add Before:=..." (FitInitial),
+' which was used because it starts with no series: ChartObjects.Add makes an
+' empty embedded chart on the target sheet (FitInitial sizes it afterwards).
+    Dim src As Object, tgt As Worksheet, shp As Shape
+    Call ScreenOff
+    Set src = ActiveSheet
+    Set tgt = Worksheets(sheetName)
+    If emptyChart Then
+        tgt.ChartObjects.Add Left:=0, Top:=0, Width:=360, Height:=216
+        tgt.Activate
+        tgt.ChartObjects(tgt.ChartObjects.Count).Activate
+        Call ScreenOff
+        Exit Sub
+    End If
+    Set shp = src.Shapes.AddChart
+    If Not tgt Is src Then
+        shp.Chart.Location Where:=xlLocationAsObject, Name:=sheetName  ' embedded to embedded: no chart sheet
+        tgt.Activate
+    End If
+    tgt.ChartObjects(tgt.ChartObjects.Count).Activate
+    Call ScreenOff
 End Sub
 
 Sub ReleaseBatchLock()
@@ -2606,6 +2688,7 @@ Sub ReleaseBatchLock()
     If screenLockCount > 0 Then screenLockCount = screenLockCount - 1
     Call RestoreAppState
     If screenLockCount <= 0 Then
+        screenHold = False
         Application.ScreenUpdating = True
         Application.EnableEvents = True
     End If
@@ -2628,8 +2711,10 @@ Sub GetOut()
         If IsNumeric(Cells(18, 101).Value) Then
             If Abs(Cells(18, 101).Value) < 0.000001 Then
                 MsgBox "Fitting does not work properly, because avaraged In data is less than 1E-6!"
+                Call ScreenOff
             ElseIf Abs(Cells(18, 101).Value) > 1E+29 Then
                 MsgBox "Fitting does not work properly, because avaraged In data is more than 1E+29!"
+                Call ScreenOff
             End If
         End If
     End If
@@ -2637,30 +2722,36 @@ Sub GetOut()
     Application.DisplayAlerts = False
     If Len(ActiveWorkbook.Path) < 2 Then
         Application.Dialogs(xlDialogSaveAs).Show
+        Call ScreenOff
     Else
         On Error GoTo Error1
         If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(ActiveWorkbook.Path + backSlash + wb))
         ActiveWorkbook.SaveAs Filename:=wbpath + backSlash + wb, FileFormat:=xlOpenXMLWorkbook
+        Call ScreenOff
     End If
     Application.DisplayAlerts = True
     If strErr = vbNullString Then
         strErr = "normal"
     ElseIf StrComp(mid$(strErr, 1, 3), "err", 1) = 0 And mid$(testMacro, 1, 5) <> "debug" Then
         MsgBox ("Error code: " & mid$(strErr, 4, Len(strErr) - 3))
+        Call ScreenOff
     End If
     testMacro = vbNullString
     Call RestoreAppState: Exit Sub
 Error1:
 
     MsgBox Error(Err)
+    Call ScreenOff
     wb = mid$(ActiveWorkbook.Name, 1, InStr(ActiveWorkbook.Name, ".") - 1) + "_bk.xlsx"
     If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(ActiveWorkbook.Path + backSlash + wb))
     ActiveWorkbook.SaveAs Filename:=wbpath + backSlash + wb, FileFormat:=xlOpenXMLWorkbook
+    Call ScreenOff
     Err.Clear
     If strErr = vbNullString Then
         strErr = "normal"
     ElseIf StrComp(mid$(strErr, 1, 3), "err", 1) = 0 And mid$(testMacro, 1, 5) <> "debug" Then
         MsgBox ("Error code: " & mid$(strErr, 4, Len(strErr) - 3))
+        Call ScreenOff
     End If
     testMacro = vbNullString
     Resume Next
@@ -3496,12 +3587,14 @@ Sub FitRatioAnalysis()
 
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("xlsx")
+        Call ScreenOff
     Else
         If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
             ChDrive mid$(ActiveWorkbook.Path, 1, 1)
             ChDir ActiveWorkbook.Path
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
+        Call ScreenOff
     End If
     ' GetOpenFilename with MultiSelect:=True can return a bare String instead of
     ' a 1-element array when exactly one file is picked; normalize so IsArray
@@ -3511,6 +3604,7 @@ Sub FitRatioAnalysis()
     If IsArray(OpenFileName) Then
         If UBound(OpenFileName) > para / 3 Then
             TimeCheck = MsgBox("Stop a comparison because you select too many files: " & UBound(OpenFileName) & " over the total limit: " & para / 3, vbExclamation)
+            Call ScreenOff
             Call GetOut
             If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf UBound(OpenFileName) > 1 And backSlash = "\" Then
@@ -3656,10 +3750,9 @@ Sub FitRatioAnalysis()
             
             Set dataBGraph = Range(Cells(4 + (spacer + fitNum - 1) * n, 5), Cells(4 + (spacer + fitNum - 1) * n, 5).Offset(fitNum - 1, peakNum - 1))
             
-            Charts.Add
+            Call AddEmbeddedChart(strSheetFitName)
             ActiveChart.ChartType = xlLineMarkers
             ActiveChart.SetSourceData Source:=dataBGraph, PlotBy:=xlColumns
-            ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetFitName
 
             For k = 1 To peakNum
                 ActiveChart.SeriesCollection(k).Name = "='" & ActiveSheet.Name & "'!R3C" & (4 + k) & ""  ' Cells(3, 4 + k).Value
@@ -3994,12 +4087,14 @@ Sub FitAnalysis()
 
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("xlsx")
+        Call ScreenOff
     Else
         If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
             ChDrive mid$(ActiveWorkbook.Path, 1, 1)
             ChDir ActiveWorkbook.Path
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
+        Call ScreenOff
     End If
     ' GetOpenFilename with MultiSelect:=True can return a bare String instead of
     ' a 1-element array when exactly one file is picked; normalize so IsArray
@@ -4009,6 +4104,7 @@ Sub FitAnalysis()
     If IsArray(OpenFileName) Then
         If UBound(OpenFileName) > para / 3 Then
             TimeCheck = MsgBox("Stop a comparison because you select too many files: " & UBound(OpenFileName) & " over the total limit: " & para / 3, vbExclamation)
+            Call ScreenOff
             Call GetOut
             If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         End If
@@ -4137,10 +4233,9 @@ Sub FitAnalysis()
             
             Set dataBGraph = Range(Cells(4 + (spacer + fitNum) * n, 5), Cells(4 + (spacer + fitNum) * n, 5).Offset(fitNum, Cells(4 + (spacer + fitNum) * n, 4) - 1))
             
-            Charts.Add
+            Call AddEmbeddedChart(strSheetAnaName)
             ActiveChart.ChartType = xlLineMarkers
             ActiveChart.SetSourceData Source:=dataBGraph, PlotBy:=xlColumns
-            ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetAnaName
             
             For k = 1 To peakNum
                 If IsEmpty(Cells(3, 4 + k).Value) = True Then
@@ -4372,10 +4467,9 @@ Sub FitAnalysis()
             Set dataBGraph = Range(Cells(10 + (imax), 2), Cells((2 * imax) - 1, 3))
         End If
         
-        Charts.Add
+        Call AddEmbeddedChart(strSheetAnaName)
         ActiveChart.ChartType = xlXYScatterLinesNoMarkers 'xlXYScatterSmoothNoMarkers
         ActiveChart.SetSourceData Source:=dataBGraph, PlotBy:=xlColumns
-        ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetAnaName
         ActiveChart.SeriesCollection(1).Name = "='" & ActiveSheet.Name & "'!R1C2"   'ActiveWorkbook.Name  '"Fit sub BG" ' added 20160324
         ActiveChart.ChartTitle.Delete
         SourceRangeColor1 = ActiveChart.SeriesCollection(1).Border.Color
@@ -4476,10 +4570,9 @@ Sub SheetCheckGenerator()    ' Check scan grating data
     Set dataCheck = Range(Cells(2, 1), Cells(1 + numData, 2))
     Set dataIntCheck = Range(Cells(2, 3), Cells(1 + numData, 3))
         
-    Charts.Add
+    Call AddEmbeddedChart(strSheetCheckName)
     ActiveChart.ChartType = xlXYScatterLinesNoMarkers
     ActiveChart.SetSourceData Source:=dataCheck, PlotBy:=xlColumns
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetCheckName
     ActiveChart.SeriesCollection(1).Border.ColorIndex = 41
     ActiveChart.SeriesCollection(1).Name = Cells(1, 2).Value
     ActiveChart.ChartTitle.Delete
@@ -4609,7 +4702,7 @@ Sub FitInitial()
     End If
     
     'Charts.Add
-    ActiveWorkbook.Charts.Add Before:=Worksheets(Worksheets.Count)  ' it makes no additional series in plot
+    Call AddEmbeddedChart(strSheetFitName, True)
     
     If Abs(startEb - endEb) < fitLimit Then
         ActiveChart.ChartType = xlXYScatter
@@ -4617,20 +4710,18 @@ Sub FitInitial()
         ActiveChart.ChartType = xlXYScatterLinesNoMarkers
     End If
     ActiveChart.SetSourceData Source:=dataBGraph, PlotBy:=xlColumns
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetFitName
     ActiveChart.SeriesCollection(1).Name = "='" & ActiveSheet.Name & "'!R" & (20 + sftfit) & "C2"
 
     ' new Errorplot
     
     'Charts.Add
-    ActiveWorkbook.Charts.Add Before:=Worksheets(Worksheets.Count)
+    Call AddEmbeddedChart(strSheetFitName, True)
     If Abs(startEb - endEb) < fitLimit Then
         ActiveChart.ChartType = xlXYScatter
     Else
         ActiveChart.ChartType = xlXYScatterLinesNoMarkers
     End If
     
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetFitName
     ActiveChart.SeriesCollection.NewSeries
     
     With ActiveChart.SeriesCollection(1)
@@ -4761,9 +4852,8 @@ Sub FitInitial()
     End If
 
     ' new Boxplot
-    ActiveWorkbook.Charts.Add Before:=Worksheets(Worksheets.Count)
+    Call AddEmbeddedChart(strSheetFitName, True)
     ActiveChart.SetSourceData Source:=dataKeGraph, PlotBy:=1
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetFitName
     ActiveChart.ChartType = xlStockOHLC
     
     ActiveChart.SeriesCollection(1).Name = "Q3"
@@ -5070,6 +5160,7 @@ Sub FitInitialGuess()
         Cells(9 + sftfit2, 5) = 1
     ElseIf Not testMacro = "debug" Then
         TimeCheck = MsgBox("No peak in the range! Would you like to fit a peak anyway?", 4, "Fitting error")
+        Call ScreenOff
         If TimeCheck = 6 Then
             j = 1
             Range(Cells(4, 5), Cells(4, (4 + j))) = 2
@@ -5152,6 +5243,7 @@ Sub FitRange(ByRef strCpa As String)
         End If
 
         ElemD = Application.InputBox(Title:="Specify the fitting range", Prompt:="Input BE energy: 320:350eV", Default:="320:350eV", Type:=2)
+        Call ScreenOff
 
         If ElemD = "False" Or Len(ElemD) = 0 Then
             TimeCheck = 0
@@ -5168,6 +5260,7 @@ Sub FitRange(ByRef strCpa As String)
                 End If
             Else
                 TimeCheck = MsgBox("BE range format is not appropriate!")
+                Call ScreenOff
                 Call GetOutFit
                 strErrX = "skip"
                 Call RestoreAppState: Exit Sub
@@ -5182,12 +5275,14 @@ Sub FitRange(ByRef strCpa As String)
                 End If
             Else
                 TimeCheck = MsgBox("BE range format is not appropriate!")
+                Call ScreenOff
                 Call GetOutFit
                 strErrX = "skip"
                 Call RestoreAppState: Exit Sub
             End If
             If Abs(startEb - endEb) > fitLimit Then
                 TimeCheck = MsgBox("BE range is over limit >" & fitLimit & "!")
+                Call ScreenOff
                 Call GetOutFit
                 strErrX = "skip"
                 Call RestoreAppState: Exit Sub
@@ -5201,6 +5296,7 @@ Sub FitRange(ByRef strCpa As String)
             Next sheetFit
             If flag = True Then
                 TimeCheck = MsgBox("The sheet already exists!")
+                Call ScreenOff
                 Worksheets("Fit_BE" + ElemD).Activate
                 Call GetOutFit
                 strErrX = "skip"
@@ -5277,6 +5373,7 @@ Sub FitRange(ByRef strCpa As String)
             TimeCheck = 6
         Else
             TimeCheck = MsgBox("# of peaks are over 30! Would you like to continue anyway?", 4, "Fitting suggestion")
+            Call ScreenOff
         End If
         If TimeCheck = 6 Then
         Else
@@ -5522,10 +5619,8 @@ Sub FitCurve()
     ' stop cleanly, via HideWindow's Reason 2-5 handling, when SOLVER's own
     ' internal time/iteration limit is hit mid-solve - a different situation
     ' from this Sub's own outer fileNum/Cells(17,101) convergence-retry loop).
-    If mid$(testMacro, 1, 5) <> "debug" Then
-        Application.ScreenUpdating = False
-        Application.EnableEvents = False
-    End If
+    Call ScreenOff
+    If mid$(testMacro, 1, 5) <> "debug" Then Application.EnableEvents = False
 
     Dim ls As Single, ratio1 As Single, imax As Integer, rng As Range, strCpa As String
     
@@ -5538,6 +5633,7 @@ Sub FitCurve()
 
     If IsEmpty(Cells(19, 101).Value) Then
         MsgBox "VBA code version analyzed in the sheet is too old, regenerate the fit sheet from graph sheet again.", vbInformation
+        Call ScreenOff
         Call GetOut
         Call RestoreAppState: Exit Sub
     End If
@@ -5670,6 +5766,7 @@ Sub FitCurve()
         If IsNumeric(rng.Value) = False Then
             strErr = "Error in the non-numeric initial fitting parameters."
             TimeCheck = MsgBox(strErr)
+            Call ScreenOff
             Call GetOutFit
             Call RestoreAppState: Exit Sub
         End If
@@ -5902,11 +5999,13 @@ Resolve:
                     iRow = iRow + 1
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
+                    Call ScreenOff
                     Call GetOutFit
                     Call RestoreAppState: Exit Sub
                 End If
             ElseIf iRow > 1 And mid$(Cells(14 + sftfit2, n), 1, 1) = "(" Then
                 TimeCheck = MsgBox(strErr, vbCritical)
+                Call ScreenOff
                 Call GetOutFit
                 Call RestoreAppState: Exit Sub
             ElseIf iRow > 1 And mid$(Cells(14 + sftfit2, n), Len(Cells(14 + sftfit2, n)), 1) = ";" Then
@@ -5916,6 +6015,7 @@ Resolve:
                     iRow = iRow + 1
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
+                    Call ScreenOff
                     Call GetOutFit
                     Call RestoreAppState: Exit Sub
                 End If
@@ -5925,6 +6025,7 @@ Resolve:
                     ratio(iRow) = mid$(Cells(14 + sftfit2, n), 1, Len(Cells(14 + sftfit2, n)) - 1)
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
+                    Call ScreenOff
                     Call GetOutFit
                     Call RestoreAppState: Exit Sub
                 End If
@@ -5956,6 +6057,7 @@ Resolve:
                     Else
                         Range(Cells(15 + sftfit2, 4 + 110), Cells(16, 4 + j + 110)).ClearContents
                         TimeCheck = MsgBox(strErr, vbCritical)
+                        Call ScreenOff
                         Call GetOutFit
                         Call RestoreAppState: Exit Sub
                     End If
@@ -5963,6 +6065,7 @@ Resolve:
                 iRow = 1
             Else
                 TimeCheck = MsgBox(strErr, vbCritical)
+                Call ScreenOff
                 Call GetOutFit
                 Call RestoreAppState: Exit Sub
             End If
@@ -5986,6 +6089,7 @@ Resolve:
                 iRow = iRow + 1
             ElseIf iRow > 0 And StrComp(Cells(15 + sftfit2, n), "[", 1) = 0 Then
                 TimeCheck = MsgBox(strErr, vbCritical)
+                Call ScreenOff
                 Call GetOutFit
                 Call RestoreAppState: Exit Sub
             ElseIf iRow > 0 And mid$(Cells(15 + sftfit2, n), Len(Cells(15 + sftfit2, n)), 1) = ";" Then
@@ -6000,11 +6104,13 @@ Resolve:
                         iRow = iRow + 1
                     Else
                         TimeCheck = MsgBox(strErr, vbCritical)
+                        Call ScreenOff
                         Call GetOutFit
                         Call RestoreAppState: Exit Sub
                     End If
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
+                    Call ScreenOff
                     Call GetOutFit
                     Call RestoreAppState: Exit Sub
                 End If
@@ -6020,11 +6126,13 @@ Resolve:
                         iRow = iRow
                     Else
                         TimeCheck = MsgBox(strErr, vbCritical)
+                        Call ScreenOff
                         Call GetOutFit
                         Call RestoreAppState: Exit Sub
                     End If
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
+                    Call ScreenOff
                     Call GetOutFit
                     Call RestoreAppState: Exit Sub
                 End If
@@ -6036,6 +6144,7 @@ Resolve:
                     ElseIf bediff(iRow - iCol) = "NaN" Then
                     Else
                         TimeCheck = MsgBox(strErr, vbCritical)
+                        Call ScreenOff
                         Call GetOutFit
                         Call RestoreAppState: Exit Sub
                     End If
@@ -6043,6 +6152,7 @@ Resolve:
                 iRow = 0
             Else
                 TimeCheck = MsgBox(strErr, vbCritical)
+                Call ScreenOff
                 Call GetOutFit
                 Call RestoreAppState: Exit Sub
             End If
@@ -6067,10 +6177,13 @@ Resolve:
     ' fitting keeps ShowRef:="HideWindow" and is unaffected.
     If screenLockCount > 0 Or mid$(testMacro, 1, 5) = "debug" Then
         SolverSolve UserFinish:=True
+        Call ScreenOff
     Else
         SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+        Call ScreenOff
     End If
     SolverFinish KeepFinal:=1
+    Call ScreenOff
     
     iRow = 1
     
@@ -6329,7 +6442,9 @@ Sub FitSigmoid()
     SolverAdd CellRef:=Cells(5, 5), Relation:=2, FormulaText:=Cells(5, 5)
     SolverAdd CellRef:=Cells(6, 5), Relation:=2, FormulaText:=0.1   ' Gauss width
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
     
 SkipInitialSig:
 
@@ -6408,7 +6523,9 @@ SkipInitialSig:
     Next
     
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
     
     ' end second solver
 SkipGCSig:
@@ -6705,9 +6822,11 @@ Sub EngBL()
         
     Else
         wf = Application.InputBox(Title:="Calc. 1st har. PE", Prompt:="Input the U60 gap: mm", Default:=wf, Type:=1)
+        Call ScreenOff
         If wf <= 0 Or Len(wf) = 0 Then
             k = 1
             char = Application.InputBox(Title:="Calc. U60 gap", Prompt:="Input the 1st har. photon energy: eV", Default:=char, Type:=1)
+            Call ScreenOff
             If char <> False Then
                 If char < 0 Or char > 300 Then char = 40
             Else
@@ -6839,10 +6958,9 @@ Sub EngBL()
     startEb = Application.Floor(Cells(10 + (imax), 2).Value, char)
     endEb = Application.Ceiling(Cells(9 + (imax) + numData, 2).Value, char)
     
-    Charts.Add
+    Call AddEmbeddedChart(strSheetGraphName)
     ActiveChart.ChartType = xlXYScatterLinesNoMarkers 'xlXYScatterSmoothNoMarkers
     ActiveChart.SetSourceData Source:=dataData, PlotBy:=xlColumns
-    ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetGraphName
     ActiveChart.SeriesCollection(1).Name = "Ip"
     ActiveChart.ChartTitle.Delete
     
@@ -6954,6 +7072,7 @@ Sub FormatData()   ' this is a template for data loading.
         
         If peX = 0 Then
             peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=600, Type:=1)
+            Call ScreenOff
         End If
         
         pe = peX
@@ -7052,12 +7171,15 @@ Sub KeBL()
                                 multi = 1
                             Else
                                 peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=650, Type:=1)
+                                Call ScreenOff
                             End If
                         Else
                             peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=650, Type:=1)
+                            Call ScreenOff
                         End If
                     Else
                         peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=650, Type:=1)
+                        Call ScreenOff
                     End If
                 End If
                 pe = peX
@@ -7069,12 +7191,15 @@ Sub KeBL()
                             multi = 1
                         Else
                             peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=650, Type:=1)
+                            Call ScreenOff
                         End If
                     Else
                         peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=650, Type:=1)
+                        Call ScreenOff
                     End If
                 Else
                     peX = Application.InputBox(Title:="Manual input mode", Prompt:="Input a photon energy [eV] or cancel to switch AES mode", Default:=650, Type:=1)
+                    Call ScreenOff
                 End If
                 pe = peX
             End If
@@ -7302,6 +7427,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         
         If Not WorkbookOpen(strTest) Then
             Workbooks.Open Target
+            Call ScreenOff
             compOpened = strTest
             ' v9.07: a file saved by an older "comp" run with its window hidden
             ' opens hidden and cannot be activated - show it before Activate.
@@ -7313,12 +7439,15 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
             Next wCmp
             On Error GoTo 0
             Workbooks(strTest).Activate
+            Call ScreenOff
             j = 0
             If Err.Number > 0 Then
                 MsgBox "Error in " & Target, vbOKOnly, "Error code: " & Err.Number
+                Call ScreenOff
                 GoTo SkipOpen
             ElseIf StrComp(ActiveWorkbook.Name, strTest, 1) <> 0 Then
                 MsgBox "Error in " & Target
+                Call ScreenOff
                 GoTo SkipOpen
             End If
             ' Capture an explicit reference to this workbook BEFORE hiding its
@@ -7346,6 +7475,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
             On Error GoTo 0
         Else
             Workbooks(strTest).Activate
+            Call ScreenOff
             Set wbTarget = ActiveWorkbook
             strLabel = ActiveSheet.Name
             j = 1
@@ -7376,6 +7506,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
                             Exit For
                         ElseIf ns = 1 Then
                             MsgBox ("No data or graph sheet are found. Check the worksheet name corresponded to the sheet names.")
+                            Call ScreenOff
                             GoTo SkipOpen
                         End If
                     Next
@@ -8925,7 +9056,9 @@ Sub VictoreenBG()
     Next
 
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
     [A2:A6].Interior.Color = RGB(156, 204, 101)    '43
     [B2:B6].Interior.Color = RGB(197, 225, 165)    '35
     [A7:B7].Interior.Color = xlNone
@@ -9043,7 +9176,9 @@ Sub PolynominalShirleyBG()
     Next
     
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
     
     Range(Cells(6, 1), Cells(10, 1)).Interior.Color = RGB(156, 204, 101)   '43
     Range(Cells(6, 2), Cells(10, 2)).Interior.Color = RGB(197, 225, 165)   '35
@@ -9118,7 +9253,9 @@ Sub ErfBG() ' "error function" developing phase, Fit well after the Shirley BG p
     Next
 
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
 
     Range(Cells(6, 1), Cells(7, 1)).Interior.Color = RGB(156, 204, 101)  '43
     Range(Cells(6, 2), Cells(7, 2)).Interior.Color = RGB(197, 225, 165)  '35
@@ -9189,7 +9326,9 @@ Sub TangentArcBG()
     Next
 
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
     Range(Cells(6, 1), Cells(7, 1)).Interior.Color = RGB(156, 204, 101)  '43
     Range(Cells(6, 2), Cells(7, 2)).Interior.Color = RGB(197, 225, 165)  '35
 End Sub
@@ -9260,6 +9399,7 @@ Sub PolynominalBG()
     Next
     
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
 End Sub
 
@@ -9330,6 +9470,7 @@ Sub PolynominalNormalBG()   ' this is non-normalized x ; used for tau plot (opti
     Next
     
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
 End Sub
 
@@ -9634,7 +9775,9 @@ Sub PolynominalTougaardBG()
     Next
     
     SolverSolve UserFinish:=True
+    Call ScreenOff
     SolverFinish KeepFinal:=1
+    Call ScreenOff
 
     [A2:A10].Interior.Color = RGB(156, 204, 101)    '43
     [B2:B10].Interior.Color = RGB(197, 225, 165)    '35
@@ -10409,6 +10552,7 @@ Sub ExcelRenew()
     Fname = xlApp.ActiveWorkbook.Path + backSlash + wb
     xlApp.ActiveSheet.Name = "renew"
     xlApp.ActiveWorkbook.SaveAs Filename:=Fname, FileFormat:=xlOpenXMLWorkbook
+    Call ScreenOff
     xlApp.ActiveWorkbook.Close SaveChanges:=False
     xlApp.Quit
     xlApp.Visible = False
@@ -10426,6 +10570,7 @@ Sub ExcelRenew()
         .Applocation.Visible = True
         .UserControl = True
         .Workbooks.Open Fname
+        Call ScreenOff
         .Run ("PERSONAL.XLSB!CLAM2")
     End With
 
@@ -10816,7 +10961,9 @@ Sub GetNormalize()
             End If
         Next
         SolverSolve UserFinish:=True
+        Call ScreenOff
         SolverFinish KeepFinal:=1
+        Call ScreenOff
 
         If LCase(Cells(10, 1).Value) = "pe" Then
             strl(1) = "Pe"
@@ -11367,7 +11514,9 @@ Sub GetNormalize()
                 End If
             Next
             SolverSolve UserFinish:=True
+            Call ScreenOff
             SolverFinish KeepFinal:=1
+            Call ScreenOff
         Next
 
         If LCase(Cells(10, 1).Value) = "pe" Then
@@ -11791,6 +11940,7 @@ Sub debugAll()      ' multiple file analysis in sequence
     If modex <= -2 Or modex = 5 Then
         If backSlash = "/" Then
             OpenFileName = Select_File_Or_Files_Mac("xlsx")
+            Call ScreenOff
             ' Restored (see the matching comment on the "spevgdtxt" picker
             ' below in this same Sub for the full explanation): a prior
             ' session stopped calling grantFileAccess on the raw selection,
@@ -11811,10 +11961,12 @@ Sub debugAll()      ' multiple file analysis in sequence
                 ChDir ActiveWorkbook.Path
             End If
             OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
+            Call ScreenOff
         End If
     Else
         If backSlash = "/" Then
             OpenFileName = Select_File_Or_Files_Mac("spevgdtxt")
+            Call ScreenOff
             ' A prior session stopped calling grantFileAccess on the raw
             ' OpenFileName selection here, reasoning that Select_File_Or_Files_Mac's
             ' own AppleScript "choose file" picker already grants this session
@@ -11870,6 +12022,7 @@ Sub debugAll()      ' multiple file analysis in sequence
             ' previous 366-character filter made GetOpenFilename return False
             ' without ever showing the dialog. Keep this string under 255.
             OpenFileName = Application.GetOpenFilename(FileFilter:="All Supported, *.txt;*.xlsx;*.csv;*.spe;*.vgd;*.vms;*.iso;*.xy, Text (*.txt), *.txt, Excel (*.xlsx), *.xlsx, CSV (*.csv), *.csv, SPE/VGD (*.spe;*.vgd), *.spe;*.vgd, VAMAS (*.vms;*.iso), *.vms;*.iso, XY (*.xy), *.xy", Title:="Please select a file", MultiSelect:=True)
+            Call ScreenOff
         End If
     End If
 
@@ -11898,6 +12051,7 @@ Sub debugAll()      ' multiple file analysis in sequence
         ' explicit check (matching the fix applied in LoadCLAMv901_adv.vb).
         If UBound(OpenFileName) < 0 Then
             MsgBox "debugAll stopped: the file picker reported success but handed back an EMPTY file list (0 files)." & vbCrLf & "Try selecting the file(s) again; if this keeps happening, it points to Select_File_Or_Files_Mac's AppleScript picker on this Mac/Excel build.", vbExclamation, "debugAll: empty file list"
+            Call ScreenOff
             Call RestoreAppState: Exit Sub
         End If
     Else
@@ -11912,6 +12066,7 @@ Sub debugAll()      ' multiple file analysis in sequence
         ' had already been answered, making it indistinguishable from
         ' debugAll hanging or a deeper bug.
         MsgBox "debugAll stopped: no file(s) were selected." & vbCrLf & "Either the file-open dialog was cancelled, or no file matched the type expected for this mode (mode 1 only shows .txt/.xls/.csv)." & vbCrLf & "No files were processed.", vbExclamation, "debugAll: no files selected"
+        Call ScreenOff
         Call RestoreAppState: Exit Sub
     End If
 
@@ -11962,6 +12117,7 @@ Sub debugAll()      ' multiple file analysis in sequence
         'Debug.Print ElemX, "ElemX", Len(ElemX)
     Else
         ElemX = Application.InputBox(Title:="Input atomic elements", Prompt:="Example:C,O,Co,etc ... without space!", Default:="C,O,Au", Type:=2)
+        Call ScreenOff
     End If
     
     If modex <= -2 Then
@@ -11979,6 +12135,7 @@ Sub debugAll()      ' multiple file analysis in sequence
             ' from a hang or a deeper bug. This MsgBox makes that exact, easy-to-
             ' hit dismissal visible instead of silent.
             MsgBox "debugAll stopped: the ""Input atomic elements"" box was cancelled (Cancel/Escape), not answered with OK." & vbCrLf & "No files were processed. Run debugAll again and click OK (even with the default text) instead of Cancel.", vbExclamation, "debugAll cancelled"
+            Call ScreenOff
             Call GetOut
             Call RestoreAppState: Exit Sub
         End If
@@ -12072,6 +12229,7 @@ Sub debugAll()      ' multiple file analysis in sequence
             ' the last confirmed-working baseline (v853).
         Else
             Workbooks(strTest).Activate
+            Call ScreenOff
             strLabel = ActiveSheet.Name
         End If
         
@@ -12376,13 +12534,16 @@ SkipOpenDebug:
     ' Release the lock from the top of this Sub - only now is it correct for
     ' RestoreAppState to actually turn ScreenUpdating back on again.
     If screenLockCount > 0 Then screenLockCount = screenLockCount - 1
+    screenHold = False
     Application.ScreenUpdating = True
     Application.EnableEvents = True
 
     If Len(showError) > 0 Then
         MsgBox "Complete " & idebug & " files in batch processes." & vbCrLf & UBound(Split(showError, vbCrLf)) & " error found in the followings;" & vbCrLf & showError, vbInformation
+        Call ScreenOff
     Else
         MsgBox "Complete " & idebug & " files in batch processes.", vbInformation
+        Call ScreenOff
     End If
 End Sub
 
@@ -13079,8 +13240,10 @@ Sub SPE_ImportSplit(ByVal path As String)
 
 SPEImportSplit_Err:
     MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .spe import"
+    Call ScreenOff
     On Error Resume Next
     If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Call ScreenOff
     On Error GoTo 0
 End Sub
 
@@ -13215,6 +13378,7 @@ Sub SPE_WriteOneRegion(info As T_SPEInfo, ByVal r As Long, ByVal regionPos As Lo
     wbFullPath = destFolder & baseName & "_" & regLabel & ".xlsx"
 
     Workbooks.Add
+    Call ScreenOff
     ' ImportSPE_OneFile (the already-validated interactive path) always
     ' renames its fresh sheet to "Vamas_<name>" before writing the VAMAS text
     ' and calling CLAM2 - this Sub was missing that rename entirely, leaving
@@ -13233,6 +13397,7 @@ Sub SPE_WriteOneRegion(info As T_SPEInfo, ByVal r As Long, ByVal regionPos As Lo
     If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
     Application.DisplayAlerts = False
     ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Call ScreenOff
     Application.DisplayAlerts = True
 
     Range(Cells(1, 1), Cells(totalLines, 1)).Value = vmsArr
@@ -13261,6 +13426,7 @@ Sub SPE_WriteOneRegion(info As T_SPEInfo, ByVal r As Long, ByVal regionPos As Lo
 
 CLAM2Err:
     MsgBox "Region """ & regLabel & """ from """ & baseName & """ could not be fully analyzed: " & Err.Description & " (Err.Number=" & Err.Number & ")" & vbCrLf & "The raw region data was still saved to """ & wbFullPath & """; other regions in this file will continue to be processed.", vbExclamation, "debugAll: .spe import"
+    Call ScreenOff
     testMacro = vbNullString
     Resume SPE_WriteOneRegion_SaveAndClose
 
@@ -13325,9 +13491,11 @@ Sub VGD_ImportSplit(ByVal path As String)
     wbFullPath = destFolder & baseName & ".xlsx"
 
     Workbooks.Add
+    Call ScreenOff
     If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
     Application.DisplayAlerts = False
     ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Call ScreenOff
     Application.DisplayAlerts = True
 
     Cells(1, 1).Value = "KE/eV"
@@ -13351,8 +13519,10 @@ Sub VGD_ImportSplit(ByVal path As String)
 
 VGDImportSplit_Err:
     MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .vgd import"
+    Call ScreenOff
     On Error Resume Next
     If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Call ScreenOff
     On Error GoTo 0
 End Sub
 
@@ -13400,6 +13570,7 @@ Sub VMS_ImportSplit(ByVal path As String)
     If Len(sheetNameNew) > 31 Then sheetNameNew = mid$(sheetNameNew, 1, 31)
 
     Workbooks.Add
+    Call ScreenOff
     ActiveSheet.Name = sheetNameNew
 
     ' v9.07: same Line Input splitting as before (so every line lands in the
@@ -13444,6 +13615,7 @@ Sub VMS_ImportSplit(ByVal path As String)
     If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
     Application.DisplayAlerts = False
     ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Call ScreenOff
     Application.DisplayAlerts = True
 
     ' v9.07: local trap around CLAM2 only (same reason as SPE_WriteOneRegion's
@@ -13458,6 +13630,7 @@ Sub VMS_ImportSplit(ByVal path As String)
 
 VMS_CLAM2Err:
     MsgBox """" & baseName & """ could not be fully analyzed: " & Err.Description & " (Err.Number=" & Err.Number & ")" & vbCrLf & "The raw data was still saved to """ & wbFullPath & """; the remaining files will continue to be processed.", vbExclamation, "debugAll: .vms import"
+    Call ScreenOff
     testMacro = vbNullString
     Resume VMS_SaveAndClose
 
@@ -13474,8 +13647,10 @@ VMS_SaveAndClose:
 
 VMSImportSplit_Err:
     MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .vms import"
+    Call ScreenOff
     On Error Resume Next
     If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Call ScreenOff
     On Error GoTo 0
 End Sub
 
@@ -13514,12 +13689,14 @@ Sub ImportSPE()
 
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("spe")
+        Call ScreenOff
     Else
         If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
             ChDrive mid$(ActiveWorkbook.Path, 1, 1)
             ChDir ActiveWorkbook.Path
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="PHI MultiPak SPE Files (*.spe;*.SPE), *.spe;*.SPE", Title:="Please select file(s)", MultiSelect:=True)
+        Call ScreenOff
     End If
     ' Same MultiSelect single-file quirk documented elsewhere in this file:
     ' picking exactly one file can return a bare String instead of a
@@ -13542,6 +13719,7 @@ Sub ImportSPE()
 SkipSPEFile:
         If Err.Number <> 0 Then
             MsgBox "Could not import """ & target & """: " & Err.Description, vbExclamation, "ImportSPE"
+            Call ScreenOff
             Err.Clear
         End If
     Next target
@@ -13870,12 +14048,14 @@ Sub ImportVGD()
 
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("vgd")
+        Call ScreenOff
     Else
         If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
             ChDrive mid$(ActiveWorkbook.Path, 1, 1)
             ChDir ActiveWorkbook.Path
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Avantage VGD Files (*.vgd;*.VGD), *.vgd;*.VGD", Title:="Please select file(s)", MultiSelect:=True)
+        Call ScreenOff
     End If
     If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
     If Not IsArray(OpenFileName) Then Call RestoreAppState: Exit Sub
@@ -13889,11 +14069,13 @@ Sub ImportVGD()
 SkipVGDFile:
         If Err.Number <> 0 Then
             MsgBox "Could not import """ & target & """: " & Err.Description, vbExclamation, "ImportVGD"
+            Call ScreenOff
             Err.Clear
         End If
     Next target
 
     If WorkbookOpen(wbName) Then Workbooks(wbName).Activate
+    Call ScreenOff
     MsgBox "VGD import complete. Run the normal analysis macro on each new sheet to continue - you'll be prompted for photon energy the same as any other manually imported KE data.", vbInformation
 End Sub
 
@@ -14377,6 +14559,7 @@ Sub ImportXY()
 
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("xy")
+        Call ScreenOff
     Else
         If ActiveWorkbook Is Nothing Then
         ElseIf mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
@@ -14384,6 +14567,7 @@ Sub ImportXY()
             ChDir ActiveWorkbook.Path
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="SPECS Prodigy XY Files (*.xy;*.XY), *.xy;*.XY", Title:="Please select file(s)", MultiSelect:=True)
+        Call ScreenOff
     End If
     If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
     If Not IsArray(OpenFileName) Then Call RestoreAppState: Exit Sub
@@ -14395,6 +14579,7 @@ Sub ImportXY()
     For Each target In OpenFileName
         errMsg = ImportXY_TryOne(CStr(target))
         If Len(errMsg) > 0 Then MsgBox "Could not import """ & target & """: " & errMsg, vbExclamation, "ImportXY"
+        Call ScreenOff
     Next target
 
     If WorkbookOpen(wbName) Then Workbooks(wbName).Activate
@@ -14423,9 +14608,11 @@ Sub ImportXY_OneFile(ByVal path As String)
         ' v9.07: run with no workbook open - make one and save it next to the
         ' .xy file, so CLAM2 does not stop at a Save As dialog.
         Workbooks.Add
+        Call ScreenOff
         If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(destFolder & baseName & ".xlsx"))
         Application.DisplayAlerts = False
         ActiveWorkbook.SaveAs Filename:=destFolder & baseName & ".xlsx", FileFormat:=xlOpenXMLWorkbook
+        Call ScreenOff
         Application.DisplayAlerts = True
     End If
 
@@ -14476,8 +14663,10 @@ Sub XY_ImportSplit(ByVal path As String)
 
 XYImportSplit_Err:
     MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .xy import"
+    Call ScreenOff
     On Error Resume Next
     If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Call ScreenOff
     On Error GoTo 0
 End Sub
 
@@ -14489,12 +14678,14 @@ Sub XY_WriteOneRegion(info As T_XYInfo, ByVal r As Long, ByVal destFolder As Str
     wbFullPath = destFolder & wbFileName
 
     Workbooks.Add
+    Call ScreenOff
     sheetNameNew = baseName & "_" & regLabel
     If Len(sheetNameNew) > 25 Then sheetNameNew = mid$(sheetNameNew, 1, 25)
     ActiveSheet.Name = "Vamas_" & sheetNameNew
     If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
     Application.DisplayAlerts = False
     ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Call ScreenOff
     Application.DisplayAlerts = True
 
     Range(Cells(1, 1), Cells(UBound(vmsArr, 1), 1)).Value = vmsArr
@@ -14508,6 +14699,7 @@ Sub XY_WriteOneRegion(info As T_XYInfo, ByVal r As Long, ByVal destFolder As Str
 
 CLAM2Err:
     MsgBox "Region """ & regLabel & """ from """ & baseName & """ could not be fully analyzed: " & Err.Description & " (Err.Number=" & Err.Number & ")" & vbCrLf & "The raw region data was still saved to """ & wbFullPath & """; other regions in this file will continue to be processed.", vbExclamation, "debugAll: .xy import"
+    Call ScreenOff
     testMacro = vbNullString
     Resume XY_WriteOneRegion_SaveAndClose
 
@@ -14649,6 +14841,7 @@ Sub requestFileAccess()
     Dim fileAccessGranted As Boolean, filePermissionCandidates, p As Integer, strt As String
     'Create an array with file paths for the permissions that are needed.
     Workbooks.Open Filename:=direc & "file_list.xlsx"
+    Call ScreenOff
     numGrant = Cells(5, 5).End(xlDown).Row - 4
     'filePermissionCandidates = Application.Transpose(Range(Cells(5, 5), Cells(numGrant + 4, 5)).Value)
     strt = vbNullString
