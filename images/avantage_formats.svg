@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="630" viewBox="0 0 1000 630" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" xml:space="preserve" role="img" aria-label="Thermo Avantage reporting-Excel formats">
+<title>Thermo Avantage reporting-Excel formats</title>
+<defs><marker id='ah' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='8' markerHeight='8' orient='auto-start-reverse'><path d='M0,0 L10,5 L0,10 z' fill='#555555'/></marker></defs>
+<rect x="0.5" y="0.5" width="999" height="629" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24" y="34" font-size="18" font-weight="bold" fill="#191919" text-anchor="start">Thermo Avantage reporting Excel (.xls / .xlsx): single vs multi-channel (std, adv)</text>
+<text x="24" y="56" font-size="12.5" font-weight="normal" fill="#555555" text-anchor="start">Open the workbook and press the shortcut on an acquisition sheet (H1 starts with "Acq" or "Exp"). Each sheet is checked on its own.</text>
+<rect x="24" y="74" width="464" height="536" rx="8" fill="#eef5fd" stroke="#257de0" stroke-width="1.6"/>
+<text x="36" y="98" font-size="15" font-weight="bold" fill="#191919" text-anchor="start">Single channel (normal XPS data)</text>
+<text x="36" y="118" font-size="12" font-weight="normal" fill="#555555" text-anchor="start">e.g. Single_channel/Cr_4min_400E.xls — sheets wide, C1s, Cr2p, O1s</text>
+<rect x="36" y="132" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<rect x="66" y="132" width="140" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="136.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">A</text>
+<rect x="206" y="132" width="40" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="226.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">B</text>
+<rect x="246" y="132" width="100" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="296.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">C</text>
+<rect x="346" y="132" width="40" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="366.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">D</text>
+<rect x="386" y="132" width="40" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="406.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">E</text>
+<rect x="36" y="154" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="51" y="169" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">15</text>
+<rect x="66" y="154" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="70" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Kinetic Energy (E)</text>
+<rect x="206" y="154" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="246" y="154" width="100" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="346" y="154" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="386" y="154" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="36" y="176" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="51" y="191" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">16</text>
+<rect x="66" y="176" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="70" y="191" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">eV</text>
+<rect x="206" y="176" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="246" y="176" width="100" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="250" y="191" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Counts / s</text>
+<rect x="346" y="176" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="386" y="176" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="36" y="198" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="51" y="213" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">17</text>
+<rect x="66" y="198" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="70" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">395</text>
+<rect x="206" y="198" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="246" y="198" width="100" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="250" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">109454</text>
+<rect x="346" y="198" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="386" y="198" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="36" y="220" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="51" y="235" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">18</text>
+<rect x="66" y="220" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="70" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">395.1</text>
+<rect x="206" y="220" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="246" y="220" width="100" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="250" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">110359</text>
+<rect x="346" y="220" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="386" y="220" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="36" y="242" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="51" y="257" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">⋮</text>
+<rect x="66" y="242" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="70" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="206" y="242" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="246" y="242" width="100" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="250" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="346" y="242" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="386" y="242" width="40" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<text x="38" y="290" font-size="12.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">A15</tspan><tspan> "Kinetic Energy (E)" or "Binding Energy (E)"</tspan></text>
+<text x="38" y="310" font-size="12.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">A16</tspan><tspan> units; data from </tspan><tspan font-weight="bold">row 17</tspan></text>
+<text x="38" y="330" font-size="12.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">Column C</tspan><tspan> counts (one spectrum per sheet)</tspan></text>
+<path d="M256,358 L256,384" fill="none" stroke="#555555" stroke-width="1.8" marker-end="url(#ah)"/>
+<text x="38" y="406" font-size="13" font-weight="bold" fill="#191919" text-anchor="start">Output, one per sheet (unchanged in 9.11):</text>
+<text x="52" y="428" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Cr_4min_400E_C1s.txt</text>
+<text x="52" y="447" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Cr_4min_400E_Cr2p.txt</text>
+<text x="52" y="466" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Cr_4min_400E_O1s.txt</text>
+<text x="52" y="485" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Cr_4min_400E_wide.txt</text>
+<text x="38" y="510" font-size="12.5" fill="#191919" text-anchor="start"><tspan>Two columns, header </tspan><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">KE/eV &lt;tab&gt; &lt;workbook&gt;_&lt;sheet&gt;</tspan></text>
+<text x="38" y="530" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start">Analyse each .txt like any two-column file:</text>
+<text x="38" y="549" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start">one Graph_/Fit_ workbook per region.</text>
+<rect x="512" y="74" width="464" height="536" rx="8" fill="#f1eefc" stroke="#6a4ce2" stroke-width="1.6"/>
+<text x="524" y="98" font-size="15" font-weight="bold" fill="#191919" text-anchor="start">Multi-channel (channeltron detectors)  — new in 9.11</text>
+<text x="524" y="118" font-size="12" font-weight="normal" fill="#555555" text-anchor="start">e.g. Multi_channels/G2_PE650_15k_CAE050.xlsx, 9 detectors</text>
+<rect x="524" y="132" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<rect x="554" y="132" width="140" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="624.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">A</text>
+<rect x="694" y="132" width="80" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="734.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">B</text>
+<rect x="774" y="132" width="34" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="791.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">C</text>
+<rect x="808" y="132" width="46" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="831.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">D</text>
+<rect x="854" y="132" width="46" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="877.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">E</text>
+<rect x="900" y="132" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="915.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">F</text>
+<rect x="930" y="132" width="34" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="947.0" y="147" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">G</text>
+<rect x="524" y="154" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="539" y="169" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">15</text>
+<rect x="554" y="154" width="140" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="694" y="154" width="80" height="22" fill="#e6e0fb" stroke="#d5d9de"/>
+<text x="698" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Detector…</text>
+<rect x="774" y="154" width="34" height="22" fill="#e6e0fb" stroke="#d5d9de"/>
+<text x="778" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">1</text>
+<rect x="808" y="154" width="46" height="22" fill="#e6e0fb" stroke="#d5d9de"/>
+<text x="812" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">2</text>
+<rect x="854" y="154" width="46" height="22" fill="#e6e0fb" stroke="#d5d9de"/>
+<text x="858" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">3</text>
+<rect x="900" y="154" width="30" height="22" fill="#e6e0fb" stroke="#d5d9de"/>
+<text x="904" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="930" y="154" width="34" height="22" fill="#e6e0fb" stroke="#d5d9de"/>
+<text x="934" y="169" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">9</text>
+<rect x="524" y="176" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="539" y="191" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">16</text>
+<rect x="554" y="176" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="558" y="191" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Kinetic Energy (E)</text>
+<rect x="694" y="176" width="80" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="774" y="176" width="34" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="808" y="176" width="46" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="854" y="176" width="46" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="900" y="176" width="30" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="930" y="176" width="34" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="524" y="198" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="539" y="213" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">17</text>
+<rect x="554" y="198" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="558" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">eV</text>
+<rect x="694" y="198" width="80" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="774" y="198" width="34" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<text x="778" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">c/s</text>
+<rect x="808" y="198" width="46" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<text x="812" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">c/s</text>
+<rect x="854" y="198" width="46" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<text x="858" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">c/s</text>
+<rect x="900" y="198" width="30" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="930" y="198" width="34" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<text x="934" y="213" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">c/s</text>
+<rect x="524" y="220" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="539" y="235" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">18</text>
+<rect x="554" y="220" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="558" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">550</text>
+<rect x="694" y="220" width="80" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="774" y="220" width="34" height="22" fill="#eeeeee" stroke="#d5d9de"/>
+<text x="778" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">0</text>
+<rect x="808" y="220" width="46" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="812" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">1280</text>
+<rect x="854" y="220" width="46" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="858" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">857</text>
+<rect x="900" y="220" width="30" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<text x="904" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="930" y="220" width="34" height="22" fill="#eeeeee" stroke="#d5d9de"/>
+<text x="934" y="235" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">0</text>
+<rect x="524" y="242" width="30" height="22" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="539" y="257" font-size="11" font-weight="normal" fill="#555555" text-anchor="middle">⋮</text>
+<rect x="554" y="242" width="140" height="22" fill="#dbeafc" stroke="#d5d9de"/>
+<text x="558" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="694" y="242" width="80" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="774" y="242" width="34" height="22" fill="#eeeeee" stroke="#d5d9de"/>
+<text x="778" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">0</text>
+<rect x="808" y="242" width="46" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="812" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="854" y="242" width="46" height="22" fill="#fde7d9" stroke="#d5d9de"/>
+<text x="858" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<rect x="900" y="242" width="30" height="22" fill="#ffffff" stroke="#d5d9de"/>
+<rect x="930" y="242" width="34" height="22" fill="#eeeeee" stroke="#d5d9de"/>
+<text x="934" y="257" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">0</text>
+<text x="526" y="290" font-size="12.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">Column B</tspan><tspan> "Detector Number (D#)", numbers 1…N</tspan></text>
+<text x="526" y="310" font-size="12.5" fill="#191919" text-anchor="start"><tspan>from column C; next row: "… Energy (E)" in A</tspan></text>
+<text x="526" y="330" font-size="12.5" fill="#191919" text-anchor="start"><tspan>One count column per detector, same energy scale</tspan></text>
+<text x="526" y="350" font-size="12.5" fill="#191919" text-anchor="start"><tspan fill="#555555">Grey = all-zero detector (unused), skipped</tspan></text>
+<path d="M744,378 L744,404" fill="none" stroke="#555555" stroke-width="1.8" marker-end="url(#ah)"/>
+<text x="526" y="426" font-size="13" font-weight="bold" fill="#191919" text-anchor="start">Output, one workbook per detector with counts:</text>
+<text x="540" y="448" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">G2_PE650_15k_CA_ch2.xlsx</text>
+<text x="540" y="467" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">G2_PE650_15k_CA_ch3.xlsx</text>
+<text x="540" y="486" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">…</text>
+<text x="540" y="505" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">G2_PE650_15k_CA_ch8.xlsx</text>
+<text x="526" y="530" font-size="12.5" fill="#191919" text-anchor="start"><tspan>One sheet: A1 </tspan><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">KE/eV</tspan><tspan> (or </tspan><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">BE/eV</tspan><tspan>), B1 name; ch1, ch9</tspan></text>
+<text x="526" y="550" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start">(all zero) skipped. Default name = first 15 chars;</text>
+<text x="526" y="569" font-size="12.5" font-weight="normal" fill="#191919" text-anchor="start">asked once (InputBox); batch runs take the default.</text>
+<text x="526" y="588" font-size="12.5" fill="#191919" text-anchor="start"><tspan>Several multi-channel sheets: </tspan><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">&lt;name&gt;_&lt;sheet&gt;_ch&lt;N&gt;</tspan></text>
+</svg>

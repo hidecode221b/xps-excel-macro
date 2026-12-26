@@ -1,0 +1,206 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="790" viewBox="0 0 1000 790" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" xml:space="preserve" role="img" aria-label="Fit_ sheet layout">
+<title>Fit_ sheet layout</title>
+<defs><marker id='ah' viewBox='0 0 10 10' refX='9' refY='5' markerWidth='8' markerHeight='8' orient='auto-start-reverse'><path d='M0,0 L10,5 L0,10 z' fill='#555555'/></marker></defs>
+<rect x="0.5" y="0.5" width="999" height="789" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<text x="24" y="34" font-size="18" font-weight="bold" fill="#191919" text-anchor="start">Fit_&lt;name&gt; sheet layout (9.11, default sftfit2 = 5)</text>
+<text x="24" y="56" font-size="12.5" font-weight="normal" fill="#555555" text-anchor="start">Bold cell = fixed by Solver; italic peak BE = limited to ± CY8 eV. Column D holds text labels and is never in the Solver range.</text>
+<rect x="24" y="78" width="78" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="63.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">A</text>
+<rect x="102" y="78" width="78" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="141.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">B</text>
+<rect x="180" y="78" width="78" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="219.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">C</text>
+<rect x="258" y="78" width="72" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="294.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">D</text>
+<rect x="330" y="78" width="70" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="365.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">E</text>
+<rect x="400" y="78" width="70" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="435.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">F</text>
+<rect x="470" y="78" width="54" height="18" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="497.0" y="92" font-size="12" font-weight="bold" fill="#555555" text-anchor="middle">…</text>
+<rect x="4" y="98" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="110.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">1</text>
+<rect x="4" y="115" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="127.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">2</text>
+<rect x="4" y="132" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="144.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">3</text>
+<rect x="4" y="149" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="161.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">4</text>
+<rect x="4" y="166" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="178.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">5</text>
+<rect x="4" y="183" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="195.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">6</text>
+<rect x="4" y="200" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="212.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">7</text>
+<rect x="4" y="217" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="229.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">8</text>
+<rect x="4" y="234" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="246.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">9</text>
+<rect x="4" y="251" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="263.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">10</text>
+<rect x="4" y="268" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="280.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">11</text>
+<rect x="4" y="285" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="297.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">12</text>
+<rect x="4" y="302" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="314.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">13</text>
+<rect x="4" y="319" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="331.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">14</text>
+<rect x="4" y="336" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="348.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">15</text>
+<rect x="4" y="353" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="365.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">16</text>
+<rect x="4" y="370" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="382.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">17</text>
+<rect x="4" y="387" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="399.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">18</text>
+<rect x="4" y="404" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="416.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">19</text>
+<rect x="4" y="421" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="433.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">20</text>
+<rect x="4" y="438" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="450.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">21</text>
+<rect x="4" y="455" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="467.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">22</text>
+<rect x="4" y="472" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="484.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">23</text>
+<rect x="4" y="489" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="501.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">24</text>
+<rect x="4" y="506" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="518.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">25</text>
+<rect x="4" y="523" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="535.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">26</text>
+<rect x="4" y="540" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="552.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">27</text>
+<rect x="4" y="557" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="569.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">28</text>
+<rect x="4" y="574" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="586.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">29</text>
+<rect x="4" y="591" width="20" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="603.5" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">30</text>
+<rect x="25" y="99" width="232" height="15" rx="4" fill="#eef5fd" stroke="#257de0" stroke-width="1.3"/>
+<text x="30" y="111" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">A1:C1</tspan><tspan>  BG type: </tspan><tspan font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">Narrow|Shirley|ABG</tspan></text>
+<rect x="25" y="116" width="232" height="151" rx="4" fill="#eef5fd" stroke="#257de0" stroke-width="1.3"/>
+<text x="30" y="131" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">A2:A10</tspan><tspan> labels, </tspan><tspan font-weight="bold">B2:C10</tspan><tspan> BG values</tspan></text>
+<text x="30" y="148" font-size="11.5" fill="#191919" text-anchor="start"><tspan>Shirley+ABG: C2, C3 fitted (±C5 %)</tspan></text>
+<text x="30" y="165" font-size="11.5" fill="#191919" text-anchor="start"><tspan>   C4 = s (eV⁻¹), C5 = % limit</tspan></text>
+<text x="30" y="182" font-size="11.5" fill="#191919" text-anchor="start"><tspan>Narrow: B6 s_NS, C8 Tw, C9 sd,</tspan></text>
+<text x="30" y="199" font-size="11.5" fill="#191919" text-anchor="start"><tspan>   B7:B10 poly, C7 r_P, C2 Tougaard B</tspan></text>
+<text x="30" y="216" font-size="11.5" fill="#191919" text-anchor="start"><tspan>Slope: B8 Shirley fraction,</tspan></text>
+<text x="30" y="233" font-size="11.5" fill="#191919" text-anchor="start"><tspan>   B7 = k_slope after the fit</tspan></text>
+<text x="30" y="250" font-size="11.5" fill="#191919" text-anchor="start"><tspan>Tougaard BG: B5 B, B6 C, B7 D</tspan></text>
+<rect x="25" y="269" width="232" height="321" rx="4" fill="#f4f4f4" stroke="#777777" stroke-width="1.3"/>
+<text x="30" y="280.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B11</tspan><tspan>  BG-only objective (pre-fit)</tspan></text>
+<text x="30" y="314.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B13</tspan><tspan>  number of peaks</tspan></text>
+<text x="30" y="331.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B14</tspan><tspan>  χ² of the fit = Solver target</tspan></text>
+<text x="30" y="365.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B16</tspan><tspan>  fit range lower bound (eV)</tspan></text>
+<text x="30" y="382.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B17</tspan><tspan>  fit range upper bound (eV)</tspan></text>
+<text x="30" y="416.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B19</tspan><tspan>  CAE (pass energy)</tspan></text>
+<text x="30" y="433.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B20</tspan><tspan>  grating</tspan></text>
+<text x="30" y="450.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B21</tspan><tspan>  KE exponent m (IMFP)</tspan></text>
+<text x="30" y="467.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B22:B23</tspan><tspan>  transmission a, b</tspan></text>
+<text x="30" y="501.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B24</tspan><tspan>  angle θ (deg)</tspan></text>
+<text x="30" y="535.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B26</tspan><tspan>  χ²* = B14 / (N − p)</tspan></text>
+<text x="30" y="552.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B27</tspan><tspan>  Abbe  (adv)</tspan></text>
+<text x="30" y="569.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B28</tspan><tspan>  R-factor  (adv)</tspan></text>
+<text x="30" y="586.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold">B29</tspan><tspan>  adjusted R²  (adv)</tspan></text>
+<rect x="259" y="99" width="70" height="15" rx="4" fill="#fdf0e8" stroke="#e2621f" stroke-width="1.3"/>
+<text x="294" y="110.5" font-size="11.5" font-weight="bold" fill="#191919" text-anchor="middle">D1 cmd</text>
+<rect x="259" y="116" width="70" height="389" rx="4" fill="#f4f4f4" stroke="#777777" stroke-width="1.3"/>
+<text x="294" y="302" font-size="12" fill="#191919" text-anchor="middle" transform="rotate(-90 294 302)">D2:D24 row labels (text)</text>
+<rect x="331" y="99" width="192" height="406" rx="4" fill="#fff5e0" stroke="#c78a00" stroke-width="1.3"/>
+<text x="336" y="110.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 1 </tspan><tspan>name</tspan></text>
+<text x="336" y="127.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 2 </tspan><tspan>BE (italic = ± CY8)</tspan></text>
+<text x="336" y="144.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 3 </tspan><tspan>KE</tspan></text>
+<text x="336" y="161.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 4 </tspan><tspan>FWHM1</tspan></text>
+<text x="336" y="178.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 5 </tspan><tspan>FWHM2</tspan></text>
+<text x="336" y="195.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 6 </tspan><tspan>amplitude (area)</tspan></text>
+<text x="336" y="212.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 7 </tspan><tspan>shape (0 G … 1 L)</tspan></text>
+<text x="336" y="229.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 8 </tspan><tspan>option a (α)</tspan></text>
+<text x="336" y="246.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555"> 9 </tspan><tspan>option b</tspan></text>
+<text x="336" y="263.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">10 </tspan><tspan>option c (s_i)</tspan></text>
+<text x="336" y="280.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">11 </tspan><tspan>Form: G, GL, V …</tspan></text>
+<text x="336" y="297.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">12 </tspan><tspan>β (asymmetry)</tspan></text>
+<text x="336" y="314.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">13 </tspan><tspan>Amp+BG</tspan></text>
+<text x="336" y="331.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">14 </tspan><tspan>RSF</tspan></text>
+<text x="336" y="348.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">15 </tspan><tspan>P. Area</tspan></text>
+<text x="336" y="365.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">16 </tspan><tspan>S. Area</tspan></text>
+<text x="336" y="382.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">17 </tspan><tspan>N. Area</tspan></text>
+<text x="336" y="399.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">18 </tspan><tspan>asymmetry</tspan></text>
+<text x="336" y="416.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">19 </tspan><tspan>amplitude ratio</tspan></text>
+<text x="336" y="433.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">20 </tspan><tspan>BE difference</tspan></text>
+<text x="336" y="450.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">21 </tspan><tspan>T.I. Area</tspan></text>
+<text x="336" y="467.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">22 </tspan><tspan>S.I. Area</tspan></text>
+<text x="336" y="484.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">23 </tspan><tspan>N.I. Area</tspan></text>
+<text x="336" y="501.5" font-size="11.5" fill="#191919" text-anchor="start"><tspan font-weight="bold" fill="#555555">24 </tspan><tspan>corrected RSF</tspan></text>
+<text x="427" y="535.5" font-size="11.5" font-weight="normal" fill="#555555" text-anchor="middle">E = peak 1, F = peak 2, …</text>
+<text x="427" y="552.5" font-size="11.5" font-weight="normal" fill="#555555" text-anchor="middle">one column per peak</text>
+<rect x="24" y="591" width="78" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="63.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">energy</text>
+<rect x="102" y="591" width="78" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="141.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">In</text>
+<rect x="180" y="591" width="78" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="219.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">BG</text>
+<rect x="258" y="591" width="72" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="294.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">In − BG</text>
+<rect x="330" y="591" width="70" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="365.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">peak 1</text>
+<rect x="400" y="591" width="70" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="435.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">peak 2</text>
+<rect x="470" y="591" width="54" height="17" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="497.0" y="603.5" font-size="11.5" font-weight="normal" fill="#191919" text-anchor="middle">…</text>
+<rect x="4" y="608" width="20" height="96" fill="#e9ecef" stroke="#c6cbd1"/>
+<text x="14" y="622" font-size="10" font-weight="normal" fill="#555555" text-anchor="middle">31</text>
+<text x="14" y="668" font-size="13" font-weight="normal" fill="#555555" text-anchor="middle">⋮</text>
+<rect x="25" y="609" width="498" height="94" rx="4" fill="#e8f7f2" stroke="#00a888" stroke-width="1.3"/>
+<text x="32" y="628" font-size="12" font-weight="bold" fill="#191919" text-anchor="start">Data rows from row 31 (startR = row of B17 on a BE sheet):</text>
+<text x="32" y="648" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">A energy, B intensity, C background, D In − BG, E… peak curves,</text>
+<text x="32" y="666" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">(5+j) sum of fits, then least-squares, residual (%) and residual</text>
+<text x="32" y="684" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">columns (j = number of peaks).</text>
+<rect x="600" y="78" width="376" height="336" rx="8" fill="#f4f4f4" stroke="#777777" stroke-width="1.6"/>
+<text x="612" y="100" font-size="14" font-weight="bold" fill="#191919" text-anchor="start">Settings at the far right, rows 1–20</text>
+<text x="614" y="124" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW8</text>
+<text x="708" y="124" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">fit counter: ≤ 0 new fit, &gt; 0 refit</text>
+<text x="614" y="146" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW9</text>
+<text x="708" y="146" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">number of peaks before the last change</text>
+<text x="614" y="168" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW10</text>
+<text x="708" y="168" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">Avg points n_s (0 = whole range)</text>
+<text x="614" y="190" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW11</text>
+<text x="708" y="190" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">squares | absolute (adv)</text>
+<text x="614" y="212" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW15</text>
+<text x="708" y="212" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">f_n (RSF normalisation factor)</text>
+<text x="614" y="234" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW16</text>
+<text x="708" y="234" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">p = number of peak parameters</text>
+<text x="614" y="256" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW17</text>
+<text x="708" y="256" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">Resolve-loop limit (10)</text>
+<text x="614" y="278" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW18</text>
+<text x="708" y="278" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">mean of the data Ō</text>
+<text x="614" y="300" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW20:CY20</text>
+<text x="708" y="300" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">stored BG type (mismatch = new fit)</text>
+<text x="614" y="322" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CY2:CY7</text>
+<text x="708" y="322" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">max/min FWHM1, FWHM2, shape</text>
+<text x="614" y="344" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CY8</text>
+<text x="708" y="344" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">± eV range for an italic BE</text>
+<text x="614" y="366" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CY9</text>
+<text x="708" y="366" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">GL form label (Fano: drop end points)</text>
+<text x="614" y="388" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CY10</text>
+<text x="708" y="388" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">polarisation P (−0.5 unpolarised, 1)</text>
+<rect x="600" y="426" width="376" height="300" rx="8" fill="#f4f4f4" stroke="#777777" stroke-width="1.6"/>
+<text x="612" y="448" font-size="14" font-weight="bold" fill="#191919" text-anchor="start">Helper columns per data row (98–102)</text>
+<text x="614" y="474" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CT 98</text>
+<text x="692" y="474" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">x normalised −1…1 (Shirley/Tougaard</text>
+<text x="692" y="492" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">+ poly, NS total); Δ = E − E_pre (Vict.)</text>
+<text x="614" y="522" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CU 99</text>
+<text x="692" y="522" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">x for the plain polynomial; P for</text>
+<text x="692" y="540" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">active NS; Shirley step for Slope</text>
+<text x="614" y="570" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CV 100</text>
+<text x="692" y="570" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">residual term r_i summed into</text>
+<text x="692" y="588" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">χ² or the BG objective</text>
+<text x="614" y="618" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CW 101</text>
+<text x="692" y="618" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">B_NS, or the per-peak Shirley</text>
+<text x="692" y="636" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">terms 101…(100+j) in Peak-Shirley</text>
+<text x="614" y="666" font-size="12" font-weight="bold" fill="#191919" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">CX 102</text>
+<text x="692" y="666" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">Tougaard: raw data (static) or</text>
+<text x="692" y="684" font-size="12" font-weight="normal" fill="#191919" text-anchor="start">peak convolution (active NS)</text>
+<text x="24" y="770" font-size="12" font-weight="normal" fill="#555555" text-anchor="start">Columns: CT = 98, CU = 99, CV = 100, CW = 101, CX = 102, CY = 103. Text in B:C or the peak block makes Solver stop silently (code 13).</text>
+</svg>
