@@ -1,5 +1,93 @@
 Option Explicit
-    
+
+' T_Bytes4/T_Single4/T_Bytes8/T_Double8 - fixed-size-byte-array UDTs the
+' ImportSPE/ImportVGD binary helpers (BytesToSingleLE/BytesToDoubleBE/
+' BytesToDoubleLE, further down this module) LSet against to reinterpret raw
+' file bytes as Single/Double. Must live here, in the module's declarations
+' section before any Sub/Function - VBA rejects a Type statement placed
+' between two procedures ("Only comments may appear after End Sub, End
+' Function, or End Property"), so these can't sit next to the functions that
+' use them the way ordinary helper routines can.
+Private Type T_Bytes4
+    b(1 To 4) As Byte
+End Type
+Private Type T_Single4
+    s As Single
+End Type
+Private Type T_Bytes8
+    b(1 To 8) As Byte
+End Type
+Private Type T_Double8
+    d As Double
+End Type
+
+' T_SPEInfo - holds one .spe file's parsed header/region metadata plus its
+' raw bytes, so the header+binary-layout parsing (SPE_ParseFile, further
+' down this module) can be shared between the interactive ImportSPE (one
+' combined multi-block VAMAS sheet per file) and debugAll's batch splitter
+' (one saved workbook per region) without duplicating that parsing logic.
+' Also declared here per the same Type-placement rule as the UDTs above.
+Private Type T_SPEInfo
+    noReg As Long
+    isPC As Boolean
+    fileBytes() As Byte
+    tailStart As Long
+    headerLen As Long
+    elemSize As Long
+    interTrailer As Long
+    regName() As String
+    regAtomicNum() As Long
+    regNpts() As Long
+    regStep() As Double
+    regStart() As Double
+    regSens() As Double
+    regPassEnergy() As Double
+    peVal As Double
+    srcElement As String
+    srcMode As String
+    xrayPower As Double
+    beamDia As Double
+    srcAngle As Double
+    wfVal As Double
+    analyserMode As String
+    instrument As String
+    operatorName As String
+    intensityCal As String
+    platen1 As String
+    platen2 As String
+    yearStr As String
+    monthStr As String
+    dayStr As String
+End Type
+' T_XYInfo - one SPECS SpecsLab Prodigy ".xy" export's parsed regions (see
+' XY_ParseFile, further down this module). Same role as T_SPEInfo above:
+' lets the interactive ImportXY (one combined multi-block VAMAS sheet per
+' file) and debugAll's batch splitter XY_ImportSplit (one saved workbook per
+' region) share a single parser. Declared here per the same Type-placement
+' rule as the UDTs above.
+Private Type T_XYInfo
+    noReg As Long
+    regName() As String         ' Prodigy region name, e.g. "C1s", "Survey"
+    regTech() As String         ' "XPS" or "UPS" (from "# Analysis Method:")
+    regHv() As Double           ' "# Excitation Energy:"
+    regPass() As Double         ' "# Pass Energy:"
+    regWF() As Double           ' "# Eff. Workfunction:"
+    regIsBE() As Boolean        ' True if the VAMAS block is written on a binding-energy axis
+    regStart() As Double        ' first abscissa value, as written to VAMAS
+    regStep() As Double         ' abscissa increment, as written to VAMAS (negative for BE, descending)
+    regNpts() As Long
+    regNCurves() As Long        ' number of repeated scan/curve blocks averaged into this region
+    regY() As Variant           ' each element: Double(1 To regNpts(r))
+    analyzer As String
+    sourceName As String
+    yearStr As String
+    monthStr As String
+    dayStr As String
+End Type
+
+
+    Dim screenLockCount As Integer  ' >0 while debugAll's batch loop is in progress; RestoreAppState must not restore ScreenUpdating/EnableEvents until it's back at 0
+    Dim compRepairList As String    ' v9.07: "|name|" list of comparison workbooks that opened with a hidden window (saved by an older "comp" run); only these are re-saved, to repair them
     Dim highpe() As Variant, ratio() As Variant, bediff() As Variant, strl() As Variant, backSlash As String, wbpath As String, numRun As Integer
     
     Dim j As Integer, k As Integer, q As Integer, p As Integer, n As Integer, iRow As Integer, iCol As Integer, ns As Integer, fileNum As Integer
@@ -20,7 +108,7 @@ Option Explicit
     Dim a0 As Single, a1 As Single, a2 As Single, fitLimit As Single, mfp As Single, peX As Single
     
 Sub CLAM2()
-    ver = "8.51p"                             ' Version of this code.
+    ver = "9.11p"                             ' Version of this code.
     If Application.OperatingSystem Like "*Mac*" Then
         backSlash = "/"
     Else
@@ -55,13 +143,14 @@ Sub CLAM2()
     sftfit2 = 5
     
     Call SheetNameAnalysis
-    If Len(strErr) > 0 Then Exit Sub
+    If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
     
     Call TargetDataAnalysis
 End Sub
 
 Sub SheetNameAnalysis()
     Dim FSO As Object, dt As Integer, C1 As Variant, rng As Range, sh As String, flag As Boolean, strTest As String
+    Dim saveAsRetried As Boolean    ' guards the one-time grantFileAccess retry in Error1 below
 
     If mid$(direc, Len(direc), 1) <> backSlash Then direc = direc & backSlash
     direc = Replace(direc, "/", backSlash)
@@ -160,7 +249,18 @@ DeadInTheWater3:
         Application.ScreenUpdating = False
         Application.EnableEvents = False
     End If
-    Application.Calculation = xlCalculationAutomatic    ' revised for Office 2010
+    ' Reverted to Automatic (was changed to Manual "for speed" in a prior pass,
+    ' spanning the whole pipeline until GetOut/RestoreAppState). That broke
+    ' debugAll batching relative to the known-working baseline: this pipeline is
+    ' full of `Cells(...).FormulaR1C1 = "..."` writes immediately followed by
+    ' `Cells(...).Value` reads of that same formula's result later in the SAME
+    ' call (peak areas, chi^2, IntegrationTrapezoid inputs, etc.) - under Manual
+    ' calculation those reads see the last-cached value, not the just-written
+    ' formula's result, unless something explicitly forces a recalc first. That
+    ' silently produced empty/stale values with no error, which matches the
+    ' observed "runs but nothing happens" symptom. FitCurve/GetOutFit's own
+    ' nested Manual/Automatic toggle further down is unrelated and left as-is.
+    Application.Calculation = xlCalculationAutomatic
     graphexist = 0
     sh = ActiveSheet.Name
     wbpath = ActiveWorkbook.Path
@@ -179,7 +279,7 @@ DeadInTheWater3:
             If IsNumeric(Cells(1, 2).Value) = True Then
                 
             Else
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
         End If
         
@@ -309,10 +409,10 @@ DeadInTheWater3:
             strSheetGraphName = "Graph_" + strSheetDataName
             Call ExportCmp("")
             ActiveWorkbook.Save
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf StrComp(LCase(Cells(1, 1).Value), "vms", 1) = 0 Then
             Call formatVamas
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf StrComp(LCase(Cells(1, 1).Value), "vamas", 1) = 0 Then
             Cells(1, 1).Value = "Grating"
             testMacro = "debugVamas"
@@ -324,12 +424,18 @@ DeadInTheWater3:
             strAna = wbpath + backSlash + mid$(sh, 5, 11) & "_All_khe.vms"
             fileNum = FreeFile(0)
 
+            ' v9.07: one block read instead of one cell read per line, and a Long
+            ' line counter (a merged multi-file VAMAS sheet can pass 32767 rows,
+            ' which overflowed the global Integer j; this path ends with End, so
+            ' j's final value is never used).
+            Dim vVmsAll As Variant, rvAll As Long
+            vVmsAll = sheetAna.Range(sheetAna.Cells(1, 1), sheetAna.Cells(numData, 1)).Value
             Open strAna For Output As #fileNum
-            For j = 1 To numData
-                strTest = sheetAna.Cells(j, 1)
+            For rvAll = 1 To numData
+                strTest = vVmsAll(rvAll, 1)
                 Print #fileNum, strTest
                 strTest = vbNullString
-            Next j
+            Next rvAll
             Close #fileNum
             
             strSheetGraphName = "Graph_" + mid$(sh, 5, Len(sh) - 4)
@@ -340,13 +446,40 @@ DeadInTheWater3:
             End
         ElseIf StrComp(LCase(Cells(1, 1).Value), "norm", 1) = 0 Or StrComp(LCase(Cells(1, 1).Value), "edge", 1) = 0 Or StrComp(LCase(Cells(1, 1).Value), "extr", 1) = 0 Or StrComp(LCase(Cells(1, 1).Value), "diff", 1) = 0 Then
             Call GetNormalize
-            If Len(strErr) > 0 Then Exit Sub
+
+            ' GetNormalize (for norm/edge/extr/diff) is always meant to be
+            ' terminal here - it either finishes normally (setting
+            ' strErr = "end" at its very end) or bails out early via one of
+            ' its own internal range-detection failures (e.g. extr's VBM/
+            ' cutoff detection not finding a valid range in the data), which
+            ' do NOT set strErr. The silent-bail case used to fall through
+            ' the rest of this Sub, ending up activating the raw data sheet
+            ' and re-running the full normal XPS pipeline (FormatCLAM2/
+            ' PlotCLAM2/ElemXPS/...) instead of stopping - so "extr" could
+            ' silently show the "Input atomic elements" prompt instead of
+            ' producing the Baseline/Cutoff table. Exiting unconditionally
+            ' here matches GetNormalize's actual intent and is a no-op for
+            ' the success path (which already sets strErr = "end" before
+            ' returning).
+            ' Also force strErr = "end" here (only if still blank, so a real
+            ' "err..." code from inside GetNormalize is preserved) - CLAM2's
+            ' own caller-side check is "If Len(strErr) > 0 Then Exit Sub", so
+            ' exiting THIS Sub without strErr set left CLAM2 still calling
+            ' TargetDataAnalysis. Since this Sub now returns before ever
+            ' re-activating the raw data sheet, TargetDataAnalysis read
+            ' strMode off whatever sheet GetNormalize's bail-out left active,
+            ' fell into the generic "Other data" dispatch, and there
+            ' Cells(1,1) = "extr" happened to prefix-match the unrelated
+            ' "Ext" trigger for ExtractionData - popping its file-open dialog
+            ' ("Please select a file(s)") instead of stopping.
+            If Len(strErr) = 0 Then strErr = "end"
+            Call RestoreAppState: Exit Sub
         ElseIf StrComp(LCase(mid$(Cells(1, 1).Value, 1, 4)), "auto", 1) = 0 Or StrComp(LCase(mid$(Cells(1, 1).Value, 1, 6)), "offset", 1) = 0 Then
             strSheetGraphName = "Graph_" + strSheetDataName
             Call GetAutoScale
             If StrComp(mid$(strErr, 1, 3), "err", 1) = 0 Then MsgBox ("Error in range: " & mid$(strErr, 4, Len(strErr) - 3))
             ActiveWorkbook.Save
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf StrComp(LCase(mid$(Cells(1, 1).Value, 1, 3)), "leg", 1) = 0 Then
             strSheetGraphName = "Graph_" + strSheetDataName
             Results = vbNullString
@@ -402,7 +535,7 @@ DeadInTheWater3:
             If Cells(43, para + 12).Value <> numXPSFactors Then Call PlotElem
             If Cells(42, para + 12).Value <> numChemFactors Then Call PlotChem
             strErr = "end"
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf StrComp(LCase(mid$(Cells(1, 1).Value, 1, 3)), "leg", 1) = 0 Then
             strSheetGraphName = "Cmp_" + strSheetDataName
             Results = vbNullString
@@ -413,14 +546,14 @@ DeadInTheWater3:
             strSheetGraphName = "Cmp_" + strSheetDataName
             ncomp = Cells(45, para + 10).Value
             Call GetAutoScale
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         Else
             strSheetAnaName = "Exc_" + strSheetDataName
             strSheetGraphName = "Cmp_" + strSheetDataName
             ncomp = Range(Cells(10, 1), Cells(10, 1).End(xlToRight)).Columns.Count / 3
             Call ExportCmp("")
             ActiveWorkbook.Save
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         End If
         
         For k = 0 To CInt(para / 3)
@@ -466,7 +599,7 @@ DeadInTheWater3:
             Application.Calculation = xlCalculationAutomatic
             Application.CutCopyMode = False
             Cells(1, 1).Select
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf LCase(Cells(1, 4).Value) = "debug" Then
             Cells(1, 4).Value = "Name"
             testMacro = "debugFit"
@@ -490,7 +623,7 @@ DeadInTheWater3:
             Call ExportLmfit
             Application.CutCopyMode = False
             strErr = "exported"
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf mid$(LCase(Cells(1, 4).Value), 1, 3) = "exp" Then
             If InStr(1, sh, "Fit_BE") > 0 Then
                 strSheetAnaName = "Exp_" & sh
@@ -504,7 +637,7 @@ DeadInTheWater3:
             Application.CutCopyMode = False
             ActiveWorkbook.Save
             strErr = "exported"
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         Else
             If InStr(1, sh, "Fit_BE") > 0 Then
                 strMode = "Do fit range"
@@ -512,7 +645,7 @@ DeadInTheWater3:
                 strMode = "Do fit"
             End If
             Call FitCurve
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         End If
     ElseIf InStr(1, sh, "Ana_") > 0 Then
         strSheetDataName = mid$(sh, 5, (Len(sh) - 4))
@@ -593,21 +726,113 @@ DeadInTheWater3:
         Application.Dialogs(xlDialogSaveAs).Show
     Else
         On Error GoTo Error1
-'            If backSlash = "/" And numRun = 1 Then
-'                filePermissionCandidates = Array(wbpath, ActiveWorkbook.FullName, wbpath & backSlash & wb)
-'                fileAccessGranted = GrantAccessToMultipleFiles(filePermissionCandidates)
-'            End If
         wbpath = ActiveWorkbook.Path
+        ' If a workbook already named wb happens to be open (a stale leftover
+        ' from an earlier interrupted/errored batch run, since this exact
+        ' filename is only ever produced by this one conversion step), close
+        ' it first - SaveAs to a name that collides with a currently-open
+        ' workbook fails outright (caught below as Error1/"errSaveAsFailed").
+        ' Must exclude the case where the "already open" workbook named wb IS
+        ' the ActiveWorkbook itself: for a raw txt/csv file, this whole SaveAs
+        ' block runs on EVERY call to SheetNameAnalysis (the sheet name stays
+        ' unrecognized/generic, so it keeps falling into this same shared
+        ' block), and after the first call has already renamed/saved the file
+        ' to wb, every later call finds wb == ActiveWorkbook.Name - that's the
+        ' normal, expected state, not a stale duplicate. Closing the active
+        ' workbook out from under the running macro here (as the unqualified
+        ' check below used to do) discarded whatever the caller had just set
+        ' on it (e.g. debugAll's Cells(1,2)="phi" flag before its second
+        ' Call CLAM2 to drive ExportPHI) and aborted the run silently right
+        ' after the raw-file conversion, before the file's actual dispatch
+        ' (ExportPHI/MultipakE/etc.) ever ran - matching the reported "csv
+        ' processing halts right after the xlsx is created" symptom exactly.
+        If WorkbookOpen(wb) And StrComp(ActiveWorkbook.Name, wb, 1) <> 0 Then Workbooks(wb).Close SaveChanges:=False
+        ' A prior session added an unconditional "If Mac Then grantFileAccess"
+        ' call here, reasoning that macOS's app sandbox hadn't yet granted
+        ' write access to this new .xlsx filename (Excel was only handed
+        ' access to the originally-opened raw file's own path). But this
+        ' SaveAs runs near the start of EVERY single CLAM2 call, for every
+        ' file format, including files already saved as .xlsx being
+        ' reprocessed - and GrantAccessToMultipleFiles always shows its own
+        ' native macOS file-chooser panel with no way to detect "already
+        ' granted" (same root cause documented on debugAll's own file-picker
+        ' step). That made this the single most-executed code path in the
+        ' whole pipeline into a per-file blocking dialog, breaking debugAll
+        ' batches outright (v853, the last confirmed-working baseline for
+        ' batch csv/xlsx processing, never had this call here at all -
+        ' restored to match it exactly).
         ActiveWorkbook.SaveAs Filename:=wbpath + backSlash + wb, FileFormat:=xlOpenXMLWorkbook
     End If
     Application.DisplayAlerts = True
+    ' Windows Excel silently resets ScreenUpdating/EnableEvents to True after
+    ' ActiveWorkbook.SaveAs (well-documented Excel quirk - title bar/taskbar/
+    ' recent-files refresh triggers it), and this SaveAs runs on essentially
+    ' every CLAM2 run, near the very start of the pipeline, long before
+    ' FormatCLAM2/PlotCLAM2 build the Graph sheet and its charts and long
+    ' before ElemXPS's InputBox. Nothing downstream re-disabled ScreenUpdating
+    ' after this point, so the entire rest of a run - here through ElemXPS -
+    ' was fully visible on Windows regardless of the ScreenUpdating=False set
+    ' earlier in this same Sub. Re-assert it now (skip in "debug" mode, same
+    ' as RestoreAppState/ElemXPS).
+    If mid$(testMacro, 1, 5) <> "debug" Then
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+    End If
     Exit Sub
 Error1:
+    ' Previously just Err.Clear then End Sub: that skipped the
+    ' "Application.DisplayAlerts = True" a few lines above (this jump lands
+    ' past it), so DisplayAlerts stayed False for the rest of the run, and it
+    ' never set strErr, so CLAM2's own caller-side check right after
+    ' "Call SheetNameAnalysis" ("If Len(strErr) > 0 Then Exit Sub") never
+    ' fired. The workbook was left exactly as opened - still backed by the
+    ' ORIGINAL file on disk, since this SaveAs is what's supposed to convert
+    ' it to .xlsx - yet the pipeline fell straight through into
+    ' TargetDataAnalysis and ran the entire analysis (FormatCLAM2/PlotCLAM2/
+    ' ElemXPS/FitCurve, new Graph/Fit/Check sheets, etc.) against that same
+    ' still-unconverted workbook. With DisplayAlerts left False, any save
+    ' later triggered on Close/End keeps the implicit "Yes, save" default
+    ' instead of prompting, so all of that generated analysis data could get
+    ' written straight back over the original file - the opposite of this
+    ' pipeline's intent (convert to a separate .xlsx, leave the original
+    ' input untouched), and it destroys the original file for repeat testing.
+    ' Restoring DisplayAlerts and setting strErr here aborts the run right
+    ' here instead, matching every other failure path in this Sub (e.g.
+    ' "errIll-formed" in FormatCLAM2).
+    ' On Mac, retry once with an explicit grantFileAccess before giving up:
+    ' this SaveAs writes a NEW filename (the raw file's own name with its
+    ' extension swapped to .xlsx) that the sandbox may never have granted
+    ' write access to - Excel's Open dialog (or Select_File_Or_Files_Mac's
+    ' AppleScript picker) only scopes access to the exact file the user
+    ' selected, not to this derived sibling name. Retrying via Resume re-runs
+    ' the SaveAs line itself, so a genuine one-off permission gap is fixed
+    ' silently instead of aborting the file; a repeat failure after the
+    ' retry (or any non-Mac cause) still falls through to strErr below.
+    If Application.OperatingSystem Like "*Mac*" And Not saveAsRetried Then
+        saveAsRetried = True
+        Err.Clear
+        grantFileAccess (Array(wbpath + backSlash + wb))
+        Resume
+    End If
+    Application.DisplayAlerts = True
     Err.Clear
+    If mid$(testMacro, 1, 5) <> "debug" Then MsgBox "Could not save """ & wb & """ as .xlsx (SaveAs failed" & IIf(Application.OperatingSystem Like "*Mac*", " - check that Excel has file access permission for this folder on this Mac", "") & "). Stopping here so the original file is not modified.", vbExclamation
+    strErr = "errSaveAsFailed"
 End Sub
 
 Sub TargetDataAnalysis()
     strMode = Cells(1, 1).Value
+
+    ' Belt-and-suspenders re-assert: whatever left ScreenUpdating/EnableEvents
+    ' in an uncertain state at the end of SheetNameAnalysis (the SaveAs
+    ' re-assert added there, or any other Windows modal-dialog reset not yet
+    ' identified), this guarantees both are off before KeBL's own InputBox,
+    ' PlotCLAM2, and ElemXPS's InputBox run - closing the gap reported as
+    ' "still updating before the element dialog" even after the SaveAs fix.
+    If mid$(testMacro, 1, 5) <> "debug" Then
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+    End If
 
     If InStr(strMode, "E/eV") > 0 Then          ' Manually imported data analsysis
         Do
@@ -644,7 +869,7 @@ Sub TargetDataAnalysis()
         Else
             Call KeBL            ' KE, BE, PE, GE, QE, AE, ME/eV data setup
             
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
             
             If StrComp(strMode, "GE/eV", 1) = 0 Then        ' Grating scan with fixed gap
                 Call EngBL
@@ -652,11 +877,11 @@ Sub TargetDataAnalysis()
                 Call GetOut
             Else
                 Call PlotCLAM2
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call ElemXPS
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call PlotElem
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call FitCurve
             End If
         End If
@@ -667,13 +892,13 @@ Sub TargetDataAnalysis()
                 Call GetCompare
             Else
                 Call FormatData
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call PlotCLAM2
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call ElemXPS
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call PlotElem
-                If Len(strErr) > 0 Then Exit Sub
+                If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
                 Call FitCurve
             End If
         Else
@@ -689,152 +914,265 @@ Sub TargetDataAnalysis()
     End If
 End Sub
 
+Function VAMAS_CleanLabel(ByVal s As String) As String
+' PHI MultiPak's VAMAS text export pads the block-name fields LoadVAMAS reads
+' into ElemD (species/transition, e.g. "C" and "1s") with non-printable
+' control characters that don't show up when the text is read as a line, but
+' get carried straight through into ElemD -> strSheetGraphName -> both the
+' new sheet's name and (via Fname below) the exported .txt filename. Excel's
+' own sheet-name validation only rejects \/?*[]: , not control characters, so
+' Worksheets.Add().Name never raises on them - the corruption is invisible
+' right up until Finder/Terminal render the resulting filename, where each
+' control character shows as a literal "?" placeholder glyph (reported as
+' "PVDF_C?1s?.txt" for a region that should have been named "PVDF_C1s.txt").
+' Strip anything outside ordinary printable ASCII (and a stray literal "?",
+' belt-and-suspenders) before this text is ever used to build a name.
+    Dim i As Long, ch As Long, result As String
+    result = ""
+    For i = 1 To Len(s)
+        ch = AscW(mid$(s, i, 1))
+        If ch >= 32 And ch <> 63 And ch <> 127 Then result = result & mid$(s, i, 1)
+    Next i
+    VAMAS_CleanLabel = Trim$(result)
+End Function
+
+Function VMS_Num(ByVal v As Variant) As Double
+' v9.08: a VAMAS numeric line as Excel stored it. Excel already converts a
+' plain number line to a Double, so CDbl is used for those (locale-safe);
+' anything else is read with Val (always "." decimal).
+    If IsNumeric(v) Then
+        VMS_Num = CDbl(v)
+    Else
+        VMS_Num = Val(CStr(v))
+    End If
+End Function
+
+Function VMS_IsIn(ByVal s As String, ByVal list As String) As Boolean
+' True if s is one of the "|"-separated items in list (VAMAS keyword tests).
+    VMS_IsIn = (InStr(1, "|" & list & "|", "|" & Trim$(s) & "|", vbBinaryCompare) > 0)
+End Function
+
 Sub LoadVAMAS()
-    Dim numNotes As Integer, numRegions As Integer, numVpara As Integer, numVcoeff As Integer, numBlocks As Integer
-    Dim C1 As Variant, C2 As Variant, rng As Range, strPath As String, strTest As String, Fname As String, vmsMode As String
-    
-    strPath = ActiveWorkbook.Path
+' v9.08: rewritten to read the VAMAS (ISO 14976) layout field by field, as the
+' standard defines it, instead of at fixed offsets taken from PHI MultiPak
+' exports. The old fixed offsets only fit files with no experimental
+' variables and one ordinate per point, so Kratos AXIS Supra (ESCApe)
+' exports - 4 experimental variables (Index, PositionX/Y/Z), 2 values per
+' point (Intensity and Transmission, interleaved), and the region count left
+' at 1 while each block is a different region - were read as "0 blocks" and
+' nothing was written. For PHI MultiPak files every field lands on the same
+' line as before, so their sheets, names and .txt files are unchanged.
+'
+' Other changes:
+'  - Leading blank lines before the "VAMAS" line are skipped (some AXIS
+'    Supra exports start with two).
+'  - When a file declares one region but holds several blocks with different
+'    names (AXIS Supra), each block is treated as its own region.
+'  - An XPS block on a kinetic-energy axis is written as binding energy,
+'    BE = source energy - KE. Checked on the AXIS Supra files: C 1s 284.7-
+'    284.9 eV, O 1s 529.9 eV, Ti 2p3/2 458.5 eV. Their KE scale is already
+'    referenced to the Fermi level, so the work function in the file (-4.5)
+'    is not applied. UPS/AES blocks stay on kinetic energy.
+'  - When a block holds several corresponding variables, only the first
+'    (the intensity) is written.
+'  - A .txt file is written for every block whenever the file has more than
+'    one block (before: only when more than one region was declared).
+    Dim C1 As Variant, C2 As Variant, rng As Range, strPath As String, strTest As String, fName As String
+    Dim r As Long, nRows As Long, i As Long, b As Long, jL As Long, outV As Variant
+    Dim expMode As String, scanMode As String, nRegDecl As Long, nExpVar As Long, nIncl As Long, nFutBlk As Long, numBlocks As Long
+    Dim tech As String, nCorr As Long, nOrd As Long, nAdd As Long, nReg As Long, k As Long, p As Long
+    Dim bLabel() As String, bTech() As String, bAxis() As String, bHv() As Double, bX0() As Double, bDx() As Double
+    Dim bNpts() As Long, bNcorr() As Long, bData() As Long
+    Dim sputT As String, sdpM As String, mapM As String, base As String, prevLabel As String, lab As String, xVal As Double, toBE As Boolean
+
+    sputT = "FABMS|FABMS energy spec|ISS|SIMS|SIMS energy spec|SNMS|SNMS energy spec"
+    sdpM = "MAPDP|MAPSVDP|SDP|SDPSV"
+    mapM = "MAP|MAPDP"
+
+    strPath = ActiveWorkbook.path
     strSheetDataName = ActiveSheet.Name
-    
+
     Set sheetAna = Worksheets(strSheetDataName)
     Set rng = sheetAna.UsedRange
     C1 = rng
-    
-    j = 0
-    numVpara = 5
-    numNotes = CInt(C1(6, 1))
-    numRegions = CInt(C1(9 + numNotes, 1))
-    
-    Debug.Print numNotes, "numNotes", numRegions, "numRegions"
-    If StrComp(C1(7 + numNotes, 1), "SDP", 1) = 0 Then
-        vmsMode = "AES"
-    ElseIf StrComp(C1(7 + numNotes, 1), "NORM", 1) = 0 Then
-        vmsMode = "XPS"
-    End If
-    
-    For k = 1 To 100
-        If IsNumeric(C1(9 + numNotes + k, 1)) Then
-            'Debug.Print C1(9 + numNotes + k, 1), numVpara
-            If 0 < C1(9 + numNotes + k, 1) And C1(9 + numNotes + k, 1) <= 32767 Then
-                
-                If vmsMode = "AES" And k = 1 Then
-                    numVpara = numVpara + C1(9 + numNotes + k, 1) + 1
-                    k = k + C1(9 + numNotes + k, 1) + 1
-                Else
-                    numVpara = numVpara + C1(9 + numNotes + k, 1)
-                    k = k + C1(9 + numNotes + k, 1)
-                End If
-                j = j + 1
-            ElseIf C1(9 + numNotes + k, 1) <= 0 Then
-                j = j + 1
-            Else
-                MsgBox "Somthing wrong in parameters.", vbInformation
-                End
-            End If
-        End If
-        
-        If j >= 5 Then Exit For
-    Next
-    
-    startR = 10 + numNotes + numVpara
-    numBlocks = CInt(C1(startR, 1))
-    
-    Debug.Print "startR", startR, "numBlocks", numBlocks ' this is starting block
-    
-    For p = 1 To numBlocks / numRegions
-        For k = 1 To numRegions
-            numVcoeff = CInt(C1(startR + 10, 1))
-            Debug.Print numVcoeff, "numVcoeff", startR + 10
-            
-            If vmsMode = "AES" Then numVcoeff = numVcoeff + 4
-            
-            pe = C1(startR + 13 + numVcoeff, 1)
-            Debug.Print pe, "pe", startR + 13 + numVcoeff
-            
-            If LCase(C1(startR + numVcoeff + 31, 1)) = "binding energy" Then
-                strMode = "BE/eV"
-            ElseIf LCase(C1(startR + numVcoeff + 31, 1)) = "kinetic energy" Then
-                strMode = "KE/eV"
-            ElseIf LCase(C1(startR + numVcoeff + 31, 1)) = "photon energy" Then
-                strMode = "PE/eV"
-            Else
-                strMode = "EE/eV"
-            End If
-            
-            Debug.Print strMode, "strMode", startR + numVcoeff + 31
-            ' if ElemD is the same string as the previous region, ElemD is revised to add numRegions
-            
-            If ElemD = C1(startR + numVcoeff + 28, 1) & C1(startR + numVcoeff + 29, 1) Then
-                ElemD = C1(startR + numVcoeff + 28, 1) & C1(startR + numVcoeff + 29, 1) & k
-            Else
-                ElemD = C1(startR + numVcoeff + 28, 1) & C1(startR + numVcoeff + 29, 1)
-            End If
-            
-            startEk = C1(startR + numVcoeff + 33, 1)
-            stepEk = C1(startR + numVcoeff + 34, 1)
-            
-            If vmsMode = "AES" Then numVcoeff = numVcoeff + 7
+    If Not IsArray(C1) Then Exit Sub
+    nRows = UBound(C1, 1)
 
-            numData = C1(startR + numVcoeff + 46, 1)
-            
-            Debug.Print startEk, stepEk, numData, ElemD
-            
-            If StrComp(mid$(strSheetDataName, 1, 6), "Vamas_", 1) = 0 Then strSheetDataName = mid$(strSheetDataName, 7, Len(strSheetDataName) - 6)
-            If numRegions > 1 And numRegions = numBlocks Then
-                strSheetGraphName = strSheetDataName + "_" + ElemD
-                If k = 1 Then
-                    ActiveSheet.Name = "Vamas_" + strSheetDataName
-                End If
-            ElseIf numRegions < numBlocks Then
-                strSheetGraphName = strSheetDataName + "_" + ElemD + CStr(p)
-                If k = 1 And p = 1 Then
-                    ActiveSheet.Name = "Vamas_" + strSheetDataName
-                End If
+    ' v9.08: a Windows (CR+LF) file read on Mac can keep a CR or LF at the end
+    ' of each line. Remove them, so the keyword tests ("NORM", "REGULAR", the
+    ' axis label, ...) still match and the numbers read as numbers.
+    For i = 1 To nRows
+        If VarType(C1(i, 1)) = vbString Then
+            C1(i, 1) = Trim$(Replace(Replace(Replace(C1(i, 1), vbCr, ""), vbLf, ""), vbTab, " "))
+        End If
+    Next i
+
+    On Error GoTo VamasFormatErr
+
+    ' ---- header ----
+    r = 1
+    Do While r <= 5 And r < nRows
+        If StrComp(mid$(Trim$(CStr(C1(r, 1))), 1, 5), "VAMAS", 1) = 0 Then Exit Do
+        r = r + 1
+    Loop
+    r = r + 5                                       ' format id, institution, instrument, operator, experiment id
+    r = r + 1 + CLng(VMS_Num(C1(r, 1)))             ' comment lines
+    expMode = Trim$(CStr(C1(r, 1))): r = r + 1
+    scanMode = Trim$(CStr(C1(r, 1))): r = r + 1
+    If StrComp(scanMode, "REGULAR", 1) <> 0 Then Err.Raise vbObjectError + 50, , "only REGULAR scan mode is supported (this file: " & scanMode & ")"
+    nRegDecl = 1
+    If VMS_IsIn(expMode, "MAP|MAPDP|NORM|SDP") Then nRegDecl = CLng(VMS_Num(C1(r, 1))): r = r + 1
+    If VMS_IsIn(expMode, mapM) Then r = r + 3        ' analysis positions, discrete x, discrete y
+    nExpVar = CLng(VMS_Num(C1(r, 1))): r = r + 1 + 2 * nExpVar    ' label + unit each
+    nIncl = CLng(VMS_Num(C1(r, 1))): r = r + 1 + Abs(nIncl)
+    If nIncl <> 0 Then Err.Raise vbObjectError + 51, , "a parameter inclusion/exclusion list is not supported"
+    r = r + 1 + CLng(VMS_Num(C1(r, 1)))             ' manually entered items
+    i = CLng(VMS_Num(C1(r, 1)))                      ' future upgrade experiment entries
+    nFutBlk = CLng(VMS_Num(C1(r + 1, 1)))            ' future upgrade block entries
+    r = r + 2 + i
+    numBlocks = CLng(VMS_Num(C1(r, 1))): r = r + 1
+    If numBlocks < 1 Then Err.Raise vbObjectError + 52, , "the file declares no data blocks"
+
+    ReDim bLabel(1 To numBlocks): ReDim bTech(1 To numBlocks): ReDim bAxis(1 To numBlocks)
+    ReDim bHv(1 To numBlocks): ReDim bX0(1 To numBlocks): ReDim bDx(1 To numBlocks)
+    ReDim bNpts(1 To numBlocks): ReDim bNcorr(1 To numBlocks): ReDim bData(1 To numBlocks)
+
+    ' ---- blocks: first pass collects what each sheet needs ----
+    For b = 1 To numBlocks
+        r = r + 9                                    ' block id, sample id, y/m/d, h/m/s, GMT offset
+        r = r + 1 + CLng(VMS_Num(C1(r, 1)))          ' block comment lines
+        tech = Trim$(CStr(C1(r, 1))): r = r + 1
+        bTech(b) = tech
+        If VMS_IsIn(expMode, mapM) Then r = r + 2    ' x, y coordinates
+        r = r + nExpVar                              ' experimental variable values
+        r = r + 1                                    ' analysis source label
+        If VMS_IsIn(expMode, sdpM) Or VMS_IsIn(tech, sputT) Then r = r + 3
+        bHv(b) = VMS_Num(C1(r, 1)): r = r + 4        ' source energy, strength, beam width x/y
+        If VMS_IsIn(expMode, "MAP|MAPDP|MAPSV|MAPSVDP|SEM") Then r = r + 2
+        If VMS_IsIn(expMode, "MAPSV|MAPSVDP|SEM") Then r = r + 6
+        r = r + 4                                    ' source polar/azimuth, analyser mode, pass energy
+        If tech = "AES diff" Then r = r + 1
+        r = r + 7                                    ' magnification, work function, target bias, width x/y, analyser polar/azimuth
+        bLabel(b) = VAMAS_CleanLabel(CStr(C1(r, 1))) & VAMAS_CleanLabel(CStr(C1(r + 1, 1)))
+        r = r + 3                                    ' species, transition, charge
+        bAxis(b) = LCase$(Trim$(CStr(C1(r, 1))))
+        bX0(b) = VMS_Num(C1(r + 2, 1))
+        bDx(b) = VMS_Num(C1(r + 3, 1))
+        r = r + 4
+        nCorr = CLng(VMS_Num(C1(r, 1))): r = r + 1 + 2 * nCorr
+        If nCorr < 1 Then nCorr = 1
+        bNcorr(b) = nCorr
+        r = r + 4                                    ' signal mode, collection time, # scans, time correction
+        If VMS_IsIn(tech, "AES diff|AES dir|EDX|ELS|UPS|XPS|XRF") And VMS_IsIn(expMode, sdpM) Then r = r + 7
+        r = r + 3                                    ' sample tilt polar/azimuth, rotation
+        nAdd = CLng(VMS_Num(C1(r, 1))): r = r + 1 + 3 * nAdd
+        r = r + nFutBlk
+        nOrd = CLng(VMS_Num(C1(r, 1))): r = r + 1 + 2 * nCorr     ' # ordinates, then min/max per variable
+        bNpts(b) = nOrd \ nCorr
+        bData(b) = r
+        r = r + nOrd
+        If r - 1 > nRows Then Err.Raise vbObjectError + 53, , "block " & b & " runs past the end of the file"
+    Next b
+    On Error GoTo 0
+
+    ' ---- region count ----
+    nReg = nRegDecl
+    If nReg < 1 Or nReg > numBlocks Then nReg = numBlocks
+    If numBlocks Mod nReg <> 0 Then nReg = numBlocks
+    If nReg = 1 And numBlocks > 1 Then
+        If bLabel(1) <> bLabel(2) Then nReg = numBlocks       ' AXIS Supra: one block per region
+    End If
+
+    ' ---- second pass: one sheet (and .txt) per block ----
+    If StrComp(mid$(strSheetDataName, 1, 6), "Vamas_", 1) = 0 Then strSheetDataName = mid$(strSheetDataName, 7, Len(strSheetDataName) - 6)
+    base = Trim$(strSheetDataName)
+    prevLabel = vbNullString
+    For b = 1 To numBlocks
+        k = ((b - 1) Mod nReg) + 1
+        p = ((b - 1) \ nReg) + 1
+
+        lab = bLabel(b)
+        For i = 1 To Len("\/:*?[]")
+            lab = Replace(lab, mid$("\/:*?[]", i, 1), "")
+        Next i
+        If lab = prevLabel Then
+            ElemD = lab & k
+        Else
+            ElemD = lab
+        End If
+        prevLabel = lab
+
+        pe = bHv(b)
+        toBE = False
+        If bAxis(b) = "binding energy" Then
+            strMode = "BE/eV"
+        ElseIf bAxis(b) = "kinetic energy" Then
+            If bTech(b) = "XPS" And bHv(b) > 0 And bHv(b) < 1E+30 Then
+                strMode = "BE/eV"
+                toBE = True
             Else
-                strSheetGraphName = strSheetDataName
-                ActiveSheet.Name = "Vamas_" + strSheetDataName
+                strMode = "KE/eV"
             End If
-            
-            If ExistSheet(strSheetGraphName) Then
-                Application.DisplayAlerts = False
-                Worksheets(strSheetGraphName).Delete
-                Application.DisplayAlerts = True
-            End If
-        
-            Worksheets.Add().Name = strSheetGraphName
-            Set sheetGraph = Worksheets(strSheetGraphName)
-            sheetGraph.Activate
-            
-            C2 = sheetGraph.Range(Cells(1, 1), Cells(1 + numData, 2))
-            
-            For j = 0 To numData - 1
-                C2(2 + j, 1) = WorksheetFunction.Round(startEk + j * stepEk, 3)
-                C2(2 + j, 2) = C1(startR + numVcoeff + 49 + j, 1)
-            Next
-            
-            sheetGraph.Range(Cells(1, 1), Cells(1 + numData, 2)) = C2
-            Cells(1, 1).Value = strMode
-            Cells(1, 2).Value = "PE: " & pe & " eV"
-            
-            If numRegions > 1 Then
-                Fname = strPath + backSlash + strSheetGraphName & ".txt"
-                fileNum = FreeFile(0)
-                
-                Open Fname For Output As #fileNum
-                For j = 1 To 1 + numData
-                    strTest = sheetGraph.Cells(j, 1) & vbTab & sheetGraph.Cells(j, 2)
-                    Print #fileNum, strTest
-                    strTest = vbNullString
-                Next j
-                Close #fileNum
-            End If
-        
-            startR = startR + numVcoeff + 48 + numData
-            
-        Next k
-    Next p
-    
-    If numRegions > 1 Then sheetAna.Activate
+        ElseIf bAxis(b) = "photon energy" Then
+            strMode = "PE/eV"
+        Else
+            strMode = "BE/eV"
+        End If
+        startEk = bX0(b)
+        stepEk = bDx(b)
+        numData = bNpts(b)
+
+        If nReg > 1 And nReg = numBlocks Then
+            strSheetGraphName = base + "_" + ElemD
+        ElseIf nReg < numBlocks Then
+            strSheetGraphName = base + "_" + ElemD + CStr(p)
+        Else
+            strSheetGraphName = base
+        End If
+        strSheetGraphName = Left$(strSheetGraphName, 31)
+        If b = 1 Then sheetAna.Name = Left$("Vamas_" + base, 31)
+
+        If ExistSheet(strSheetGraphName) Then
+            Application.DisplayAlerts = False
+            Worksheets(strSheetGraphName).Delete
+            Application.DisplayAlerts = True
+        End If
+
+        Worksheets.Add().Name = strSheetGraphName
+        Set sheetGraph = Worksheets(strSheetGraphName)
+        sheetGraph.Activate
+
+        ReDim C2(1 To 1 + numData, 1 To 2)
+        For jL = 0 To numData - 1
+            xVal = bX0(b) + jL * bDx(b)
+            If toBE Then xVal = bHv(b) - xVal
+            C2(2 + jL, 1) = WorksheetFunction.Round(xVal, 3)
+            C2(2 + jL, 2) = VMS_Num(C1(bData(b) + jL * bNcorr(b), 1))     ' first corresponding variable
+        Next jL
+        C2(1, 1) = strMode
+        C2(1, 2) = "PE: " & pe & " eV"
+        sheetGraph.Range(sheetGraph.Cells(1, 1), sheetGraph.Cells(1 + numData, 2)).Value = C2
+
+        If numBlocks > 1 Then
+            fName = strPath + backSlash + strSheetGraphName & ".txt"
+            fileNum = FreeFile(0)
+            outV = sheetGraph.Range(sheetGraph.Cells(1, 1), sheetGraph.Cells(1 + numData, 2)).Value
+            Open fName For Output As #fileNum
+            For jL = 1 To 1 + numData
+                strTest = outV(jL, 1) & vbTab & outV(jL, 2)
+                Print #fileNum, strTest
+            Next jL
+            Close #fileNum
+        End If
+    Next b
+
+    If numBlocks > 1 Then sheetAna.Activate
+    Exit Sub
+
+VamasFormatErr:
+    ' Reported once, through GetOut's "Error code" message (silent in debugAll).
+    Debug.Print "LoadVAMAS: skipped """ & ActiveWorkbook.Name & """ - " & Err.Description
+    strErr = "errVAMAS: " & Err.Description
 End Sub
 
 Sub PlotCLAM2()
@@ -886,7 +1224,7 @@ Sub PlotCLAM2()
             If IsEmpty(C4(n, 1)) Then
                 C4(n, 1) = 1
             Else
-                If IsNumeric(C3(n, 1)) = False Then
+                If IsNumeric(C4(n, 1)) = False Then     ' v9.07: was C3 (the empty output column), so a text Ip cell was never caught
                     C4(n, 1) = 1
                 Else
                     If C4(n, 1) <= 0 Then
@@ -935,6 +1273,18 @@ Sub PlotCLAM2()
     ActiveChart.ChartType = xlXYScatterLinesNoMarkers 'xlXYScatterSmoothNoMarkers
     ActiveChart.SetSourceData Source:=dataBGraph, PlotBy:=xlColumns
     ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetGraphName
+    ' Charts.Add creates the new chart on its own temporary chart sheet, and
+    ' .Location Where:=xlLocationAsObject then moves/embeds it onto this
+    ' worksheet - that move is, like SaveAs and a modal dialog elsewhere in
+    ' this pipeline, one of the few operations Windows Excel silently resets
+    ' ScreenUpdating/EnableEvents to True for. Everything from here (series
+    ' naming, axis scaling/titles, the second BE/KE chart below) ran fully
+    ' visible regardless of the ScreenUpdating=False set earlier, so
+    ' re-assert immediately after each Location call.
+    If mid$(testMacro, 1, 5) <> "debug" Then
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+    End If
     ActiveChart.SeriesCollection(1).Name = ActiveWorkbook.Name  '"BE graph"
     ActiveChart.ChartTitle.Delete
     
@@ -965,6 +1315,12 @@ Sub PlotCLAM2()
     ActiveChart.ChartType = xlXYScatterLinesNoMarkers 'xlXYScatterSmoothNoMarkers
     ActiveChart.SetSourceData Source:=dataKGraph, PlotBy:=xlColumns
     ActiveChart.Location Where:=xlLocationAsObject, Name:=strSheetGraphName
+    ' Same Location-triggered ScreenUpdating/EnableEvents reset as the BE
+    ' graph above - re-assert again for this KE graph.
+    If mid$(testMacro, 1, 5) <> "debug" Then
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+    End If
     ActiveChart.SeriesCollection(1).Name = ActiveWorkbook.Name  '"KE graph"
     ActiveChart.ChartTitle.Delete
 
@@ -1102,8 +1458,20 @@ CheckElemAgain:
         ElemD = ElemX
     Else
         ElemD = Application.InputBox(Title:="Input atomic elements", Prompt:="Example:C,O,Co,etc ... without space!", Default:=ElemD, Type:=2)
+        ' Excel silently resets ScreenUpdating/EnableEvents to True whenever a
+        ' modal dialog (this InputBox) is shown, and never restores them -
+        ' nothing downstream re-disabled them, so every screen operation from
+        ' here through GetOut (PlotElem's chart series, sheet activations,
+        ' Range writes) ran fully visible regardless of the ScreenUpdating=False
+        ' set at the top of SheetNameAnalysis. Re-assert it now that the only
+        ' dialog in this pipeline is closed (skip in "debug" mode, same as
+        ' RestoreAppState, so stepping through code still shows live updates).
+        If mid$(testMacro, 1, 5) <> "debug" Then
+            Application.ScreenUpdating = False
+            Application.EnableEvents = False
+        End If
     End If
-    
+
     If ElemD <> "False" Then
         If ExistSheet(strSheetGraphName) Then
             Set sheetGraph = Worksheets(strSheetGraphName)
@@ -1154,7 +1522,7 @@ CheckElemAgain:
     Fname = direc + "UD.xlsx"
     xpsoffset = 2
     strCasa = "User Defined"
-    
+
     If Not WorkbookOpen("UD.xlsx") Then
         graphexist = 0
         Workbooks.Open Fname
@@ -1493,7 +1861,7 @@ SkipXPSnumZero:
     
     Fname = direc + "UD.xlsx"
     strAES = "User Defined"
-  
+
     If Not WorkbookOpen("UD.xlsx") Then
         graphexist = 0
         Workbooks.Open Fname
@@ -1511,7 +1879,7 @@ SkipXPSnumZero:
         Workbooks("UD.xlsx").Activate
         graphexist = 1
     End If
-    
+
     If ExistSheet("AES") Then
         Workbooks("UD.xlsx").Sheets("AES").Activate
         iRow = ActiveSheet.UsedRange.Rows.Count
@@ -1966,12 +2334,19 @@ Sub PlotChem()
     iCol = 0
     p = 1
     
+    ' v9.07: the two name columns compared below are fixed during these loops
+    ' (only column para+29 is written), so read each once into an array;
+    ' vPkPC(q, 1) is row 50+q of column para+11 and vChPC(k, 1) is row 50+k of
+    ' column para+24 (one extra row keeps k = numChemFactors+1 in range).
+    Dim vPkPC As Variant, vChPC As Variant
+    vPkPC = Range(Cells(51, para + 11), Cells(52 + numXPSFactors, para + 11)).Value
+    vChPC = Range(Cells(51, para + 24), Cells(52 + numChemFactors, para + 24)).Value
     For q = 1 To numXPSFactors
         For k = 1 To numChemFactors + 1
-            If Cells(50 + q, para + 11) = Cells(50 + k, para + 24) And iCol = 0 Then
+            If vPkPC(q, 1) = vChPC(k, 1) And iCol = 0 Then
                 iRow = k
                 iCol = iCol + 1
-            ElseIf Cells(50 + q, para + 11) = Cells(50 + k, para + 24) Then
+            ElseIf vPkPC(q, 1) = vChPC(k, 1) Then
                 iCol = iCol + 1
             ElseIf iCol = 0 Then
                 p = k
@@ -2111,7 +2486,7 @@ Sub GetCompare()
         Results = ",Po,Pn,Pp,,5," 'for RGA
     Else
         Call GetOut
-        If Len(strErr) > 0 Then Exit Sub
+        If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
     End If
     
     If Cells(51, para + 9).Value = vbNullString Then
@@ -2133,13 +2508,17 @@ Sub GetCompare()
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
     End If
-    
+    ' GetOpenFilename with MultiSelect:=True can return a bare String instead of
+    ' a 1-element array when exactly one file is picked; normalize so IsArray
+    ' below doesn't silently treat a valid single-file selection as none.
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+
     If IsArray(OpenFileName) Then
         If UBound(OpenFileName) + cmp > CInt(para / 3) Then
             TimeCheck = MsgBox("Stop a comparison because you select too many files: " & (UBound(OpenFileName) + ncomp - (ncomp - cmp)) & " over the total limit: " & CInt(para / 3), vbExclamation)
             Cells(1, 4 + (cmp * 3)).Value = vbNullString
             Call GetOut
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf UBound(OpenFileName) > 1 And backSlash = "\" Then
 '            ' http://www.cpearson.com/excel/SortingArrays.aspx
 '            ' put the array values on the worksheet
@@ -2161,7 +2540,7 @@ Sub GetCompare()
         Application.Calculation = xlCalculationManual
         Call EachComp(OpenFileName, strAna, fcmp, sBG, cmp, ncmp, ncomp)
         Application.Calculation = xlCalculationAutomatic
-        
+
         Workbooks(wb).Sheets(strSheetGraphName).Activate
         If ncmp > 0 Then Call offsetmultiple
         
@@ -2182,7 +2561,7 @@ Sub GetCompare()
         TimeCheck = "stop"
         Cells(1, 4 + (cmp * 3)).Value = vbNullString
         Call GetOut
-        If Len(strErr) > 0 Then Exit Sub
+        If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
     End If
     
     Cells(1, 4 + (cmp * 3)).Value = vbNullString
@@ -2195,6 +2574,43 @@ Sub GetCompare()
     Call GetOut
 End Sub
 
+Sub RestoreAppState()
+' Restores Excel to its normal interactive state (ScreenUpdating/EnableEvents/
+' Calculation). Centralizes what GetOut used to do only at the very end of the
+' happy path - it's now also called from every early "Exit Sub" throughout the
+' CLAM2 pipeline, so an error or a cancelled file dialog can no longer leave
+' Excel stuck with ScreenUpdating off or Calculation left Manual. Safe/cheap to
+' call from anywhere (idempotent - a no-op if state is already normal), and
+' skips the ScreenUpdating/EnableEvents restore in "debug" mode to preserve the
+' original behavior of leaving screen updates live while stepping through code.
+' Also skips it while screenLockCount > 0 - debugAll's batch loop sets that so
+' every file's own GetOut/RestoreAppState (which clears testMacro to vbNullString
+' right before calling here, see GetOut) can no longer force ScreenUpdating back
+' on between files; only debugAll's own final restore after the whole batch
+' finishes is allowed to actually turn it back on.
+    If mid$(testMacro, 1, 5) <> "debug" And screenLockCount <= 0 Then
+        Application.ScreenUpdating = True
+        Application.EnableEvents = True
+    End If
+    Application.Calculation = xlCalculationAutomatic
+End Sub
+
+Sub ReleaseBatchLock()
+' v9.07: debugAll's early "Exit Sub"s from INSIDE its per-file loop (a file
+' flagged "skip", a cancelled prompt, ...) used to call RestoreAppState while
+' the screenLockCount increment taken at the top of debugAll was still held -
+' so RestoreAppState skipped the ScreenUpdating/EnableEvents restore and the
+' lock was never released, leaving events disabled for the rest of the Excel
+' session. Release the batch lock first, then restore exactly as debugAll's
+' normal end-of-batch path does.
+    If screenLockCount > 0 Then screenLockCount = screenLockCount - 1
+    Call RestoreAppState
+    If screenLockCount <= 0 Then
+        Application.ScreenUpdating = True
+        Application.EnableEvents = True
+    End If
+End Sub
+
 Sub GetOut()
     If Cells(8, 101).Value = 0 Then
         If ExistSheet(strSheetFitName) And strAna = "FitRatioAnalysis" Then
@@ -2205,11 +2621,8 @@ Sub GetOut()
     End If
 
     Cells(1, 1).Select
-    If mid$(testMacro, 1, 5) <> "debug" Then
-        Application.ScreenUpdating = True
-        Application.EnableEvents = True
-    End If
-    
+    Call RestoreAppState
+
     If StrComp("Fit", mid$(ActiveSheet.Name, 1, 3)) = 0 And IsNumeric(TimeCheck) = False Then
         If IsEmpty(Cells(18, 101).Value) Then Cells(18, 101).FormulaR1C1 = "=Average(R21C2:R" & (20 + numData) & "C2)"
         If IsNumeric(Cells(18, 101).Value) Then
@@ -2236,7 +2649,7 @@ Sub GetOut()
         MsgBox ("Error code: " & mid$(strErr, 4, Len(strErr) - 3))
     End If
     testMacro = vbNullString
-    Exit Sub
+    Call RestoreAppState: Exit Sub
 Error1:
 
     MsgBox Error(Err)
@@ -2255,7 +2668,7 @@ End Sub
 
 Sub GetAutoScale()
     Dim numDataT As Integer, npts As Integer, pstart As Integer, pend As Integer, jc As Integer, dt As Integer, dc As Integer, rng As Range, rg As Range
-    Dim iniRow1 As Single, iniRow2 As Single, endRow1 As Single, endRow2 As Single, strAuto As String, maxv As Single, calv As Single, rngx As Range, strArr() As String, strArre() As String
+    Dim iniRow1 As Single, iniRow2 As Single, endRow1 As Single, endRow2 As Single, strAuto As String, maxv As Double, calv As Single, rngx As Range, strArr() As String, strArre() As String
     Dim offset0 As Single, multiple0 As Single, waterfall As Single
     
     strAuto = LCase(Cells(1, 1).Value)
@@ -2373,7 +2786,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS1: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2383,7 +2796,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS2: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2408,7 +2821,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS3: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2418,7 +2831,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS4: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                     
@@ -2443,7 +2856,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS5: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2453,7 +2866,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS6: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2474,7 +2887,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS7: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2484,7 +2897,7 @@ Sub GetAutoScale()
                                 Exit For
                             ElseIf jc = numDataT - 1 Then
                                 strErr = "errAS8: " & vbCrLf & Cells(1, 3 * dt + 2).Value & vbCrLf & strAuto
-                                Exit Sub
+                                Call RestoreAppState: Exit Sub
                             End If
                         Next
                         
@@ -2807,9 +3220,12 @@ Sub formatVamas()
     Fname = strPath + backSlash + strSheetDataName & "_khe.vms"
     fileNum = FreeFile(0)
     
+    ' v9.07: one block read instead of one cell read per line (same text)
+    Dim vVmsFmt As Variant
+    vVmsFmt = sheetAna.Range(sheetAna.Cells(1, 1), sheetAna.Cells(69 + numDataT, 1)).Value
     Open Fname For Output As #fileNum
     For j = 1 To 69 + numDataT
-        strTest = sheetAna.Cells(j, 1)
+        strTest = vVmsFmt(j, 1)
         Print #fileNum, strTest
         strTest = vbNullString
     Next j
@@ -2950,9 +3366,9 @@ Sub ExportFit()
         For q = 0 To sheetFit.Cells(5, 101).Value - 1
             If IsEmpty(sheetFit.Cells(q + 31, 3)) = False Then Exit For
         Next
-        If q = sheetFit.Cells(5, 101).Value - 1 Then
+        If q >= sheetFit.Cells(5, 101).Value - 1 Then   ' v9.07: ">=" - after no match the loop counter is N, not N-1
             numData = sheetFit.Cells(5, 101).Value - 1
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         Else
             Set rng = sheetFit.Range(Cells(q + 31, 3), Cells(q + 31, 3).End(xlDown))
             numData = Application.CountA(rng)
@@ -3029,13 +3445,18 @@ Sub Convert2Txt(ByRef strXas As String, delimiter As String)
         Set rng = sheetAna.Range(Cells(1, 2 + (q * 2)), Cells(1, (2 + (q * 2))).End(xlDown))
         numDataT = Application.CountA(rng)
         
+        ' v9.07: one block read of the two columns instead of two cell reads
+        ' per line (same Variants, same text); j and k are still the loop
+        ' counters so they end with the same values as before.
+        Dim vOutC2T As Variant
+        If numDataT > 0 Then vOutC2T = sheetAna.Range(sheetAna.Cells(1, 1 + (q * 2)), sheetAna.Cells(numDataT, 2 + (q * 2))).Value
         Open strTest For Output As #numDataF
         For j = 1 To numDataT
             For k = 1 To 2
                 If k = 2 Then
-                    ElemT = ElemT + Trim(sheetAna.Cells(j, k + (q * 2)).Value)
+                    ElemT = ElemT + Trim(vOutC2T(j, k))
                 Else
-                    ElemT = Trim(sheetAna.Cells(j, k + (q * 2)).Value) + separator
+                    ElemT = Trim(vOutC2T(j, k)) + separator
                 End If
             Next k
             Print #numDataF, ElemT
@@ -3072,7 +3493,7 @@ Sub FitRatioAnalysis()
     Set sheetAna = Worksheets(strSheetAnaName)
     Set sheetFit = Worksheets(strSheetFitName)
     Set sheetGraph = Worksheets(strSheetGraphName)
-    
+
     If backSlash = "/" Then
         OpenFileName = Select_File_Or_Files_Mac("xlsx")
     Else
@@ -3082,12 +3503,16 @@ Sub FitRatioAnalysis()
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
     End If
-    
+    ' GetOpenFilename with MultiSelect:=True can return a bare String instead of
+    ' a 1-element array when exactly one file is picked; normalize so IsArray
+    ' below doesn't silently treat a valid single-file selection as none.
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+
     If IsArray(OpenFileName) Then
         If UBound(OpenFileName) > para / 3 Then
             TimeCheck = MsgBox("Stop a comparison because you select too many files: " & UBound(OpenFileName) & " over the total limit: " & para / 3, vbExclamation)
             Call GetOut
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         ElseIf UBound(OpenFileName) > 1 And backSlash = "\" Then
             ' http://www.cpearson.com/excel/SortingArrays.aspx
             ' put the array values on the worksheet
@@ -3515,7 +3940,7 @@ Sub ExportLmfit()
     Next
     
     inip = inip + (p - 1) * 6
-    Debug.Print inip, p, UBound(C1), IsEmpty(C1)
+    'Debug.Print inip, p, UBound(C1), IsEmpty(C1)     ' v9.07: dev trace off (Immediate-window buffer)
     ' amplitude
     If UBound(C1) > 0 Then
         Range(Cells(inip, 1), Cells(inip - 1 + UBound(C1), 1)) = Application.Transpose(C1)
@@ -3576,12 +4001,16 @@ Sub FitAnalysis()
         End If
         OpenFileName = Application.GetOpenFilename(FileFilter:="Excel Files (*.xlsx), *.xlsx", Title:="Please select a file", MultiSelect:=True)
     End If
-    
+    ' GetOpenFilename with MultiSelect:=True can return a bare String instead of
+    ' a 1-element array when exactly one file is picked; normalize so IsArray
+    ' below doesn't silently treat a valid single-file selection as none.
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+
     If IsArray(OpenFileName) Then
         If UBound(OpenFileName) > para / 3 Then
             TimeCheck = MsgBox("Stop a comparison because you select too many files: " & UBound(OpenFileName) & " over the total limit: " & para / 3, vbExclamation)
             Call GetOut
-            If Len(strErr) > 0 Then Exit Sub
+            If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         End If
         
         strAna = "FitAnalysis"
@@ -4132,7 +4561,7 @@ Sub FitInitial()
             Application.DisplayAlerts = True
         End If
         Call GetOut
-        Exit Sub
+        Call RestoreAppState: Exit Sub
     Else
         Worksheets(strSheetGraphName).Activate
         Set sheetGraph = Worksheets(strSheetGraphName)
@@ -4210,7 +4639,7 @@ Sub FitInitial()
         .Values = dataKGraph.Offset(, 3)
         .AxisGroup = xlPrimary
         .MarkerStyle = 8
-        .MarkerSize = 8
+        .MarkerSize = 7
         .MarkerForegroundColorIndex = 25    '16
         .MarkerBackgroundColorIndex = xlNone
     End With
@@ -4226,8 +4655,8 @@ Sub FitInitial()
             .Left = 500
             .Width = (550 * windowRatio) / windowSize
             .Height = 500 / windowSize
-            .Chart.Legend.Delete
-            .Chart.HasTitle = False
+            '.Chart.Legend.Delete
+            '.Chart.HasTitle = False
         End With
 
         With myChartOBJ.Chart.Axes(xlCategory, xlPrimary)
@@ -4284,13 +4713,13 @@ Sub FitInitial()
                 mySeries.ChartType = xlXYScatter
                 ' new method to make markers behind the lines
                 mySeries.Format.Line.Visible = msoTrue
-                mySeries.Format.Line.Weight = 1
+                mySeries.Format.Line.Weight = 0.75
                 mySeries.Format.Line.Transparency = 0.99    ' new
                 mySeries.Format.Line.ForeColor.RGB = RGB(255, 255, 255) 'white
                 ' end new method here
                 mySeries.MarkerStyle = 8
-                mySeries.MarkerSize = 8
-                mySeries.MarkerForegroundColorIndex = 1
+                mySeries.MarkerSize = 7
+                mySeries.MarkerForegroundColor = RGB(150, 150, 150)
                 mySeries.MarkerBackgroundColorIndex = xlNone
             Else
                 mySeries.ChartType = xlXYScatterLinesNoMarkers
@@ -4450,6 +4879,13 @@ Sub FitInitial()
             .Delete
         End With
     End With
+    
+    For Each myChartOBJ In ActiveSheet.ChartObjects
+        With myChartOBJ
+            .Chart.HasLegend = False
+            .Chart.HasTitle = False
+        End With
+    Next
     
     Call GetOutFit
 End Sub
@@ -4655,7 +5091,7 @@ Sub FitInitialGuess()
             strErr = vbNullString
             Call GetOutFit
             strErrX = "skip"
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         End If
     End If
     
@@ -4712,7 +5148,7 @@ Sub FitRange(ByRef strCpa As String)
             TimeCheck = 0
             Call GetOutFit
             strErrX = "skip"
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         End If
 
         ElemD = Application.InputBox(Title:="Specify the fitting range", Prompt:="Input BE energy: 320:350eV", Default:="320:350eV", Type:=2)
@@ -4721,7 +5157,7 @@ Sub FitRange(ByRef strCpa As String)
             TimeCheck = 0
             Call GetOutFit
             strErrX = "skip"
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         Else
             C1 = Split(ElemD, ":")
             If UBound(C1) > 0 Then
@@ -4734,7 +5170,7 @@ Sub FitRange(ByRef strCpa As String)
                 TimeCheck = MsgBox("BE range format is not appropriate!")
                 Call GetOutFit
                 strErrX = "skip"
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
             
             If IsNumeric(C1(0)) = True Then
@@ -4748,13 +5184,13 @@ Sub FitRange(ByRef strCpa As String)
                 TimeCheck = MsgBox("BE range format is not appropriate!")
                 Call GetOutFit
                 strErrX = "skip"
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
             If Abs(startEb - endEb) > fitLimit Then
                 TimeCheck = MsgBox("BE range is over limit >" & fitLimit & "!")
                 Call GetOutFit
                 strErrX = "skip"
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
             
             Dim flag As Boolean
@@ -4768,7 +5204,7 @@ Sub FitRange(ByRef strCpa As String)
                 Worksheets("Fit_BE" + ElemD).Activate
                 Call GetOutFit
                 strErrX = "skip"
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
             
             Worksheets(strSheetFitName).Copy Before:=Worksheets(strSheetFitName)
@@ -4833,14 +5269,22 @@ Sub FitRange(ByRef strCpa As String)
     End If
     
     If Cells(8 + sftfit2, 2).Value > 29 And Cells(8 + sftfit2, 1).Value = "# peaks" Then
-        TimeCheck = MsgBox("# of peaks are over 30! Would you like to continue anyway?", 4, "Fitting suggestion")
+        If testMacro = "debug" Then
+            ' Automated/batch run (testMacro is set to "debug" by debugAll) -
+            ' don't block waiting for input; auto-continue as if "Yes" was
+            ' clicked, matching the same bypass already used a few lines above
+            ' for the "No peak in the range!" dialog.
+            TimeCheck = 6
+        Else
+            TimeCheck = MsgBox("# of peaks are over 30! Would you like to continue anyway?", 4, "Fitting suggestion")
+        End If
         If TimeCheck = 6 Then
         Else
             TimeCheck = 0
             j = 0
             Call GetOutFit
             strErrX = "skip"
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         End If
     End If
     
@@ -4853,14 +5297,21 @@ Sub FitRange(ByRef strCpa As String)
     k = 0
     j = 0
     
+    ' v9.07: the fit-range limits (B16/B17 with the default sftfit2) are read
+    ' once instead of 2-4 times per data point - nothing in these search
+    ' loops writes to them, and a Variant from .Value compares exactly as the
+    ' cell's default member did.
+    Dim vLoE As Variant, vHiE As Variant
+    vLoE = Cells(11 + sftfit2, 2).Value
+    vHiE = Cells(12 + sftfit2, 2).Value
     If StrComp(strl(1), "Pe", 1) = 0 Or StrComp(strl(1), "Po", 1) = 0 Then
         For n = 1 To numData - 1
-            If Cells(11 + sftfit2, 2) >= C1(n, 1) And Cells(11 + sftfit2, 2) < C1((n + 1), 1) Then
+            If vLoE >= C1(n, 1) And vLoE < C1((n + 1), 1) Then
                 startR = n + 20 + sftfit
             End If
         Next
         For n = 2 To numData
-            If Cells(12 + sftfit2, 2) <= C1(n, 1) And Cells(12 + sftfit2, 2) > C1((n - 1), 1) Then
+            If vHiE <= C1(n, 1) And vHiE > C1((n - 1), 1) Then
                 endR = n + 20 + sftfit
             End If
         Next
@@ -4877,12 +5328,12 @@ Sub FitRange(ByRef strCpa As String)
         
     Else
         For n = 1 To numData - 1
-            If Cells(12 + sftfit2, 2) <= C1(n, 1) And Cells(12 + sftfit2, 2) > C1((n + 1), 1) Then
+            If vHiE <= C1(n, 1) And vHiE > C1((n + 1), 1) Then
                 startR = n + 20 + sftfit
             End If
         Next
         For n = 2 To numData
-            If Cells(11 + sftfit2, 2) >= C1(n, 1) And Cells(11 + sftfit2, 2) < C1((n - 1), 1) Then
+            If vLoE >= C1(n, 1) And vLoE < C1((n - 1), 1) Then
                 endR = n + 20 + sftfit
             End If
         Next
@@ -5041,24 +5492,58 @@ End Sub
 
 Sub FitCurve()
     Application.Calculation = xlCalculationManual
-    
+    ' Suppress screen redraws for the whole fitting process (BG subs called
+    ' below - Shirley/Tougaard/Polynominal/Erf/Arctan/etc., FitEF, FitSigmoid,
+    ' FitDoubleSigmoid, FitSAXS, FitUDF - plus the main Resolve: SolverSolve
+    ' loop and FitEquations/descriptEndfit's chart rebuilding), not just the
+    ' fit sheet's own creation. Skipped in "debug" mode (same convention as
+    ' every other ScreenUpdating guard in this file) so stepping through code
+    ' still shows live updates. Every exit from this Sub goes through either
+    ' RestoreAppState directly or GetOutFit -> GetOut -> RestoreAppState,
+    ' which already restores ScreenUpdating/EnableEvents (unless still in
+    ' debug mode or screenLockCount > 0 from debugAll's batch loop), so no
+    ' matching "turn back on" is needed here.
+    ' Every individual BG-fitting Sub's own SolverSolve call below (Shirley*BG,
+    ' Polynominal*BG, TougaardBG, ErfBG, TangentArcBG, VictoreenBG, XponetialBG,
+    ' FitEF, FitSigmoid, FitDoubleSigmoid, FitSAXS, FitUDF, and GetNormalize's
+    ' lcmb/extr fits) used to pass ShowRef:="HideWindow" - passing ANY ShowRef
+    ' argument makes Solver write each trial's values to the sheet and force a
+    ' screen repaint before invoking that callback, bypassing this ScreenUpdating
+    ' guard entirely (a documented Solver quirk, unrelated to the callback's own
+    ' logic - even a callback that does nothing but return True/False still
+    ' triggers the repaint; renaming it "HideWindow" never changed that). That is
+    ' why fitting still visibly redrew the sheet on every Solver trial despite
+    ' ScreenUpdating being False here. Those calls are now bare
+    ' `SolverSolve UserFinish:=True` (no ShowRef), matching the last confirmed
+    ' flicker-free baseline (v853) - Solver then solves silently to completion
+    ' or to its own Options limits without repainting per trial. Only the outer
+    ' Resolve: loop's own SolverSolve a few dozen lines below keeps
+    ' ShowRef:="HideWindow", since v853 kept ShowRef there too (it lets Solver
+    ' stop cleanly, via HideWindow's Reason 2-5 handling, when SOLVER's own
+    ' internal time/iteration limit is hit mid-solve - a different situation
+    ' from this Sub's own outer fileNum/Cells(17,101) convergence-retry loop).
+    If mid$(testMacro, 1, 5) <> "debug" Then
+        Application.ScreenUpdating = False
+        Application.EnableEvents = False
+    End If
+
     Dim ls As Single, ratio1 As Single, imax As Integer, rng As Range, strCpa As String
     
     If StrComp(mid$(strMode, 1, 6), "Do fit", 1) = 0 Then
     Else
         j = 0
         Call FitInitial
-        Exit Sub
+        Call RestoreAppState: Exit Sub
     End If
 
     If IsEmpty(Cells(19, 101).Value) Then
         MsgBox "VBA code version analyzed in the sheet is too old, regenerate the fit sheet from graph sheet again.", vbInformation
         Call GetOut
-        Exit Sub
+        Call RestoreAppState: Exit Sub
     End If
 
     Call FitRange(strCpa)
-    If strErrX = "skip" Then Exit Sub
+    If strErrX = "skip" Then Call RestoreAppState: Exit Sub
     Call SolverSetup
     
     If StrComp(strBG1, "to", 1) <> 0 And StrComp(strBG2, "to", 1) <> 0 Then
@@ -5069,7 +5554,7 @@ Sub FitCurve()
     If StrComp(strBG1, "si", 1) = 0 Then    ' change from ef to si
         Call FitSigmoid ' single sigmoid for cutoff
         Call GetOutFit
-        Exit Sub
+        Call RestoreAppState: Exit Sub
     ElseIf StrComp(strBG1, "po", 1) = 0 Then
         If StrComp(strBG2, "sh", 1) = 0 Then
             Call PolynominalShirleyBG
@@ -5092,7 +5577,7 @@ Sub FitCurve()
         Call ShirleyBG
     End If
     
-    If strErrX = "skip" Then Exit Sub
+    If strErrX = "skip" Then Call RestoreAppState: Exit Sub
     Cells(startR, 4).FormulaR1C1 = "=RC[-2] - RC[-1]"
     Range(Cells(startR, 4), Cells(endR, 4)).FillDown
     
@@ -5127,10 +5612,25 @@ Sub FitCurve()
     If strCpa = "repeat" Then
     ElseIf Cells(8, 101) < 0 Then
         Call GetOutFit
-        Exit Sub
+        Call RestoreAppState: Exit Sub
+    ElseIf Cells(8 + sftfit2, 2).Value > 0 Then
+        ' # peaks cell already holds a real count - trust it and skip re-deriving
+        ' peaks from the database. FitRange forces Cells(8,101)=0 whenever the BG
+        ' type row (Cells(1,1)/(1,2)/(1,3)) differs from what was stored after the
+        ' last successful fit (e.g. switching BG/ABG, or any BG-type change on a
+        ' sheet that was already fit) - that alone used to be enough to route back
+        ' into the "Else" branch below on the very next fit, which calls
+        ' FitInitialGuess and overwrites this cell with however many database
+        ' entries fall in the current BE range. That silently collapsed manually
+        ' set up sub-peaks (spin-orbit doublets, chemical-shift components, or any
+        ' peak added beyond the raw database match) down to 1-2 peaks on "continue
+        ' fitting" after a BG-type change, even though the peaks themselves were
+        ' untouched. Now the peak count only gets auto-populated by
+        ' FitInitialGuess on a genuinely virgin fit sheet (this cell still 0/blank);
+        ' once it holds a value, it stays constant until the user changes it here.
     Else
         Call FitInitialGuess
-        If strErrX = "skip" Then Exit Sub
+        If strErrX = "skip" Then Call RestoreAppState: Exit Sub
     End If
 
     Call FitEquations
@@ -5143,7 +5643,7 @@ Sub FitCurve()
         strErr = "errIll-fit-parameters"
         Cells(8, 101).Value = -1
         Call GetOutFit
-        Exit Sub
+        Call RestoreAppState: Exit Sub
     ElseIf Cells(9 + sftfit2, 2).Value > 100000 Then
 '        strErr = "errOver-fit-parameters"
 '        Cells(8, 101).Value = -1
@@ -5171,7 +5671,7 @@ Sub FitCurve()
             strErr = "Error in the non-numeric initial fitting parameters."
             TimeCheck = MsgBox(strErr)
             Call GetOutFit
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         End If
     Next
     
@@ -5189,7 +5689,7 @@ Resolve:
     If StrComp(Cells(1, 1).Value, "Polynominal", 1) = 0 Then
         If StrComp(Cells(1, 2).Value, "Shirley", 1) = 0 Then
             If StrComp(Cells(1, 3).Value, "ABG", 1) = 0 Then
-                SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 2), Cells(7 + sftfit2 - 2, (4 + j))) ' active Shirley
+                SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=ABG_Vars(2) ' active Shirley
                 ' Error here : No Solver reference in VBE - Tools - References - Solver checked.
                 Call ShirleyActiveSetup
                 
@@ -5208,7 +5708,7 @@ Resolve:
             End If
         ElseIf StrComp(Cells(1, 2).Value, "Tougaard", 1) = 0 Then
             If StrComp(Cells(1, 3).Value, "ABG", 1) = 0 Then
-                SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(5, 2), Cells(7 + sftfit2 - 2, (4 + j))) ' active Tougaard
+                SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=ABG_Vars(5) ' active Tougaard
             
                 For k = 5 To 10
                     If Cells(k, 2).Font.Bold = "True" Then
@@ -5223,7 +5723,7 @@ Resolve:
             End If
         Else
             If StrComp(Cells(1, 2).Value, "ABG", 1) = 0 Or StrComp(Cells(1, 3).Value, "ABG", 1) = 0 Then
-                SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 2), Cells(7 + sftfit2 - 2, (4 + j)))  ' active Poly
+                SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=ABG_Vars(2)  ' active Poly
         
                 For k = 2 To 5
                     If Cells(k, 2).Font.Bold = "True" Then
@@ -5236,7 +5736,7 @@ Resolve:
         End If
     ElseIf StrComp(Cells(1, 1).Value, "Shirley", 1) = 0 Then
         If StrComp(Cells(1, 2).Value, "ABG", 1) = 0 Then
-            SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 2), Cells(7 + sftfit2 - 2, (4 + j))) ' active Shirley
+            SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=ABG_Vars(2) ' active Shirley
             Call ShirleyActiveSetup ' (simultaneous mode)
             
             For k = 2 To 10
@@ -5252,7 +5752,7 @@ Resolve:
     ElseIf StrComp(Cells(1, 1).Value, "Victoreen", 1) = 0 Then
         SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 5), Cells(7 + sftfit2 - 2, (4 + j))) ' static
     ElseIf StrComp(Cells(1, 1).Value, "Arctan", 1) = 0 Or StrComp(Cells(1, 1).Value, "Erf", 1) = 0 Then
-        SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 2), Cells(7 + sftfit2 - 2, (4 + j))) ' active
+        SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=ABG_Vars(2) ' active
         SolverAdd CellRef:=Cells(4, 2), Relation:=3, FormulaText:=Cells(11 + sftfit2, 2).Value        ' This is a point to control the position of inflection
         SolverAdd CellRef:=Cells(4, 2), Relation:=1, FormulaText:=Cells(12 + sftfit2, 2).Value
         SolverAdd CellRef:=Cells(5, 2), Relation:=3, FormulaText:=1 'step width minimum
@@ -5272,7 +5772,7 @@ Resolve:
         Next
     Else
         SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 5), Cells(7 + sftfit2 - 2, (4 + j)))  ' static
-'        SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=Range(Cells(2, 2), Cells(7 + sftfit2 - 2, (4 + j)))  ' active
+'        SolverOk SetCell:=Cells(9 + sftfit2, 2), MaxMinVal:=2, ValueOf:="0", ByChange:=ABG_Vars(2)  ' active
 '        For k = 2 To 11
 '            If Cells(k, 2).Font.Bold = "True" Then
 '                SolverAdd CellRef:=Cells(k, 2), Relation:=2, FormulaText:=Cells(k, 2)
@@ -5339,7 +5839,7 @@ Resolve:
                 SolverAdd CellRef:=Cells(5, (4 + n)), Relation:=2, FormulaText:=0        ' width2
             End If
         ElseIf Cells(7, (4 + n)).Value = 1 Then
-            If Cells(11, (4 + n)) = "SL" Then
+            If Cells(11, (4 + n)) = "SL" Or Cells(11, (4 + n)) = "V" Then     ' v9.07: V (Voigt) uses FWHM2 as its Lorentzian width, like SL
                 SolverAdd CellRef:=Cells(7, (4 + n)), Relation:=2, FormulaText:=1
                 SolverAdd CellRef:=Range(Cells(8, (4 + n)), Cells(10, (4 + n))), Relation:=2, FormulaText:=0
                 If Cells(5, (4 + n)).Font.Bold = "True" Then
@@ -5403,12 +5903,12 @@ Resolve:
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
                     Call GetOutFit
-                    Exit Sub
+                    Call RestoreAppState: Exit Sub
                 End If
             ElseIf iRow > 1 And mid$(Cells(14 + sftfit2, n), 1, 1) = "(" Then
                 TimeCheck = MsgBox(strErr, vbCritical)
                 Call GetOutFit
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             ElseIf iRow > 1 And mid$(Cells(14 + sftfit2, n), Len(Cells(14 + sftfit2, n)), 1) = ";" Then
                 If IsNumeric(mid$(Cells(14 + sftfit2, n), 1, Len(Cells(14 + sftfit2, n)) - 1)) = True Then
                     ReDim Preserve ratio(iRow)
@@ -5417,7 +5917,7 @@ Resolve:
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
                     Call GetOutFit
-                    Exit Sub
+                    Call RestoreAppState: Exit Sub
                 End If
             ElseIf iRow > 1 And mid$(Cells(14 + sftfit2, n), Len(Cells(14 + sftfit2, n)), 1) = ")" Then
                 If IsNumeric(mid$(Cells(14 + sftfit2, n), 1, Len(Cells(14 + sftfit2, n)) - 1)) = True Then
@@ -5426,7 +5926,7 @@ Resolve:
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
                     Call GetOutFit
-                    Exit Sub
+                    Call RestoreAppState: Exit Sub
                 End If
                 For iCol = iRow - 1 To 0 Step -1        ' max amplitude ratio to be reference, not in the first bracket!
                     If IsNumeric(ratio(iRow - iCol)) = True Then
@@ -5457,14 +5957,14 @@ Resolve:
                         Range(Cells(15 + sftfit2, 4 + 110), Cells(16, 4 + j + 110)).ClearContents
                         TimeCheck = MsgBox(strErr, vbCritical)
                         Call GetOutFit
-                        Exit Sub
+                        Call RestoreAppState: Exit Sub
                     End If
                 Next
                 iRow = 1
             Else
                 TimeCheck = MsgBox(strErr, vbCritical)
                 Call GetOutFit
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
         ElseIf iRow > 1 Then
             ReDim Preserve ratio(iRow)
@@ -5487,7 +5987,7 @@ Resolve:
             ElseIf iRow > 0 And StrComp(Cells(15 + sftfit2, n), "[", 1) = 0 Then
                 TimeCheck = MsgBox(strErr, vbCritical)
                 Call GetOutFit
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             ElseIf iRow > 0 And mid$(Cells(15 + sftfit2, n), Len(Cells(15 + sftfit2, n)), 1) = ";" Then
                 If IsNumeric(mid$(Cells(15 + sftfit2, n), 1, Len(Cells(15 + sftfit2, n)) - 1)) = True Then
                     ReDim Preserve bediff(iRow)
@@ -5501,12 +6001,12 @@ Resolve:
                     Else
                         TimeCheck = MsgBox(strErr, vbCritical)
                         Call GetOutFit
-                        Exit Sub
+                        Call RestoreAppState: Exit Sub
                     End If
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
                     Call GetOutFit
-                    Exit Sub
+                    Call RestoreAppState: Exit Sub
                 End If
             ElseIf iRow > 0 And mid$(Cells(15 + sftfit2, n), Len(Cells(15 + sftfit2, n)), 1) = "]" Then
                 If IsNumeric(mid$(Cells(15 + sftfit2, n), 1, Len(Cells(15 + sftfit2, n)) - 1)) = True Then
@@ -5521,12 +6021,12 @@ Resolve:
                     Else
                         TimeCheck = MsgBox(strErr, vbCritical)
                         Call GetOutFit
-                        Exit Sub
+                        Call RestoreAppState: Exit Sub
                     End If
                 Else
                     TimeCheck = MsgBox(strErr, vbCritical)
                     Call GetOutFit
-                    Exit Sub
+                    Call RestoreAppState: Exit Sub
                 End If
                 For iCol = iRow - 1 To 0 Step -1
                     If IsNumeric(bediff(iRow - iCol)) = True Then
@@ -5537,14 +6037,14 @@ Resolve:
                     Else
                         TimeCheck = MsgBox(strErr, vbCritical)
                         Call GetOutFit
-                        Exit Sub
+                        Call RestoreAppState: Exit Sub
                     End If
                 Next
                 iRow = 0
             Else
                 TimeCheck = MsgBox(strErr, vbCritical)
                 Call GetOutFit
-                Exit Sub
+                Call RestoreAppState: Exit Sub
             End If
         ElseIf iRow > 0 Then
             ReDim Preserve bediff(iRow)
@@ -5554,7 +6054,22 @@ Resolve:
     Next
 
     'Results = SolverSolve(UserFinish:=True, ShowRef:="ShowTrial")  ' Results of fitting by Solver
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    ' ShowRef:="HideWindow" is, despite its name, functionally identical to
+    ' ShowTrial (see the HideWindow function's own comment) - it does not
+    ' actually hide anything, and passing ANY ShowRef still makes Solver
+    ' force a screen repaint before every trial regardless of Application.
+    ' ScreenUpdating. That is why debugAll's batch loop (which locks
+    ' ScreenUpdating off via screenLockCount for its whole run) could still
+    ' show visible per-trial fit redraws. Skip ShowRef in that locked/batch
+    ' context (screenLockCount > 0, the same flag debugAll's batch loop
+    ' relies on) or already in "debug" mode - SolverFinish's KeepFinal:=1
+    ' below still keeps whatever Solver last found. Ordinary interactive
+    ' fitting keeps ShowRef:="HideWindow" and is unaffected.
+    If screenLockCount > 0 Or mid$(testMacro, 1, 5) = "debug" Then
+        SolverSolve UserFinish:=True
+    Else
+        SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    End If
     SolverFinish KeepFinal:=1
     
     iRow = 1
@@ -5687,7 +6202,7 @@ Sub FitSigmoid()
     
     If Cells(8, 101).Value = 0 Then
         Call descriptSigfit  ' initial parameters before the first fit
-        Debug.Print strBG2, "strBG2"
+        'Debug.Print strBG2, "strBG2"     ' v9.07: dev trace off (Immediate-window buffer)
         If strBG2 = "co" Then Call descriptGConv
     End If
 
@@ -5813,7 +6328,7 @@ Sub FitSigmoid()
     
     SolverAdd CellRef:=Cells(5, 5), Relation:=2, FormulaText:=Cells(5, 5)
     SolverAdd CellRef:=Cells(6, 5), Relation:=2, FormulaText:=0.1   ' Gauss width
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
     
 SkipInitialSig:
@@ -5892,7 +6407,7 @@ SkipInitialSig:
         End If
     Next
     
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
     
     ' end second solver
@@ -5902,7 +6417,7 @@ SkipGCSig:
     
     Call descriptEndfit
     
-    If Cells(8, 101).Value > 1 Then Exit Sub
+    If Cells(8, 101).Value > 1 Then Call RestoreAppState: Exit Sub
     
     Set rng = dataData
     Set dataFit = dataIntData
@@ -6078,7 +6593,7 @@ Sub GetOutFit()
         Range(Cells(6, 1), Cells(7, 3)).Interior.ColorIndex = xlNone
     Else
         If strBG2 = "ab" Then
-            Cells(4, 3).FormulaR1C1 = "=Abs(R2C2-R3C2)/Abs(R16C2-R17C2)"    ' eV-1
+            If j > 0 And endR > startR Then Cells(4, 3).FormulaR1C1 = SVSC_sFormula()    ' v9.09: s_SVSC (eV-1), was |B2-B3|/range
             Range(Cells(7, 1), Cells(7 + sftfit2 - 2, 2)).ClearContents
             Range(Cells(7, 1), Cells(7 + sftfit2 - 2, 2)).Interior.ColorIndex = xlNone
         Else
@@ -6114,7 +6629,7 @@ Sub GetOutFit()
             Cells(7, (4 + n)).Value = "Gauss"
             'Debug.Print "G"
         ElseIf Cells(7, (4 + n)).Value = 1 Then
-            If Cells(11, (4 + n)).Value = "SL" Then
+            If Cells(11, (4 + n)).Value = "SL" Or Cells(11, (4 + n)).Value = "V" Then   ' v9.07: V keeps FWHM2 (Lorentzian width) like SL
                 Cells(7, (4 + n)).Font.Italic = "True"
                 Cells(7, (4 + n)).Font.Underline = xlUnderlineStyleNone
                 Range(Cells(8, (4 + n)), Cells(10, (4 + n))) = vbNullString
@@ -6175,7 +6690,7 @@ Sub GetOutFit()
 End Sub
 
 Sub EngBL()
-    Dim C1 As Variant, C2 As Variant, C3 As Variant, C4 As Variant, imax As Integer, SourceRangeColor1 As Long, strTest As String
+    Dim C1 As Variant, C2 As Variant, C3 As Variant, C4 As Variant, imax As Long, SourceRangeColor1 As Long, strTest As String     ' v9.07: imax Long
     
     If ExistSheet(strSheetGraphName) Then
         Application.DisplayAlerts = False
@@ -6382,7 +6897,7 @@ Sub HigherOrderCheck()
     
     strhighpe = Cells(2, 3).Value
     
-    If Len(strhighpe) < 4 Then Exit Sub
+    If Len(strhighpe) < 4 Then Call RestoreAppState: Exit Sub
     
     If mid$(strhighpe, 1, 1) = ";" And mid$(strhighpe, Len(strhighpe) - 2, 3) = " eV" Then
         n = 1
@@ -6395,14 +6910,14 @@ Sub HigherOrderCheck()
             If IsNumeric(strLabel) = False Then
                 If strLabel = ";" Or strLabel = "." Then
                 Else
-                    Exit Sub
+                    Call RestoreAppState: Exit Sub
                 End If
             End If
         Next
 
         If InStr(1, strcheck, ";", 1) > 0 Then
             C1 = Split(strcheck, ";")
-            If UBound(C1) > 8 Then Exit Sub  ' limit of higher order or ghost is 8
+            If UBound(C1) > 8 Then Call RestoreAppState: Exit Sub  ' limit of higher order or ghost is 8
             For n = LBound(C1) To UBound(C1)
                 If CSng(C1(n)) > 0 Then
                     ReDim Preserve highpe(j + 1)
@@ -6596,8 +7111,28 @@ Sub KeBL()
             numData = numData - 1
         Next
     Else
+        ' KeBL requires more than 1 data row below the header (row 1), with
+        ' A2 numeric (the first energy value) - e.g. a sheet with only a
+        ' header row, or a single data row, or a non-numeric A2, fails this
+        ' check silently. A prior session added a MsgBox here (debug-mode
+        ' only) to make that failure visible during batch runs - but a
+        ' MsgBox is itself a blocking modal dialog, and debugAll's whole
+        ' batch loop runs with testMacro set to "debug" specifically so it
+        ' can proceed unattended through every other MsgBox in this file
+        ' (every one of which is suppressed, not shown, when testMacro
+        ' starts with "debug" - this was the one place that pattern got
+        ' inverted). In an unattended/batch run this froze the ENTIRE
+        ' debugAll loop right here, waiting for a click that never comes,
+        ' on every file where KeBL hit this fallback - which is exactly
+        ' this file's own "raw MultiPak CSV -> xlsx conversion completes,
+        ' but nothing after it ever runs" symptom, just one call deeper:
+        ' the per-region .txt files ExportPHI writes are themselves reopened
+        ' and reprocessed through this same KeBL path later in the batch.
+        ' Debug.Print keeps the diagnostic visible in the Immediate window
+        ' without blocking.
+        Debug.Print "KeBL: skipped """ & ActiveWorkbook.Name & """ - found " & numData & " data row(s) below the header (needs >1) or A2 is not numeric."
         Call GetOut
-        Exit Sub
+        Call RestoreAppState: Exit Sub
     End If
 
     startEk = Cells(2, 1).Value
@@ -6685,9 +7220,58 @@ Sub offsetmultiple()
     Next
 End Sub
 
+Function ExistSheetInWb(wb As Workbook, sheetName As String) As Boolean
+' Same check as ExistSheet, but against an explicit workbook instead of the
+' implicit ActiveWorkbook. EachComp opens a comparison workbook, then hides
+' its window - and hiding the window Excel just activated hands ActiveWorkbook
+' back to whichever workbook was active before (the caller), same root cause
+' as MaxIpCked's "Cells(2, 2)" crash. Every ExistSheet/Sheets(...) check in
+' EachComp that is meant to ask "does the comparison workbook have this
+' sheet?" was actually asking the CALLER's workbook instead, so it could
+' return True for a sheet that only exists in the caller and then hand that
+' name to Workbooks(Target).Sheets(strCpa).Activate - which raises "Subscript
+' out of range" because that sheet does not exist in Target. Use this against
+' an explicit reference to the comparison workbook captured before the hide.
+    Dim r As Integer
+    ExistSheetInWb = False
+    For r = 1 To wb.Sheets.Count
+        If wb.Sheets(r).Name = sheetName Then
+            ExistSheetInWb = True
+            Exit For
+        End If
+    Next
+End Function
+
+Sub CloseCompWorkbook(ByVal wbName As String)
+' v9.07: EachComp and MaxIpCked hide each comparison workbook's window right
+' after opening it (so it does not flash on screen). They only read from that
+' workbook, so it is now closed WITHOUT saving - the hidden window state never
+' reaches the file. (Saving it, as before, stored the hidden state, so the
+' file later opened hidden and looked corrupted.) Exception: a file that was
+' already saved hidden by an older run (recorded in compRepairList when it was
+' opened) is shown and saved once, so it is repaired on disk.
+    Dim w As Window, suBefore As Boolean
+    If Not WorkbookOpen(wbName) Then Exit Sub
+    On Error Resume Next
+    For Each w In Workbooks(wbName).Windows
+        w.Visible = True
+    Next w
+    On Error GoTo 0
+    If InStr(1, compRepairList, "|" & wbName & "|", vbTextCompare) > 0 Then
+        compRepairList = Replace(compRepairList, "|" & wbName & "|", "|", , , vbTextCompare)
+        ' The visible state is only taken into the save while the screen is
+        ' updating - with ScreenUpdating off it could be saved hidden again.
+        suBefore = Application.ScreenUpdating
+        Application.ScreenUpdating = True
+        Workbooks(wbName).Save
+        Application.ScreenUpdating = suBefore
+    End If
+    Workbooks(wbName).Close SaveChanges:=False
+End Sub
+
 Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, sBG As Variant, cmp As Integer, ncmp As Integer, ncomp)
     Dim SourceRangeColor1 As Long, SourceRangeColor2 As Long, strCpa As String, sheetTarget As Worksheet, strNorm As String, strTest As String
-    Dim Target As Variant, C1 As Variant, C2 As Variant, C3 As Variant, C4 As Variant, imax As Integer, NumSheets As Integer, peakNum As Integer, fitNum As Integer
+    Dim Target As Variant, C1 As Variant, C2 As Variant, C3 As Variant, C4 As Variant, imax As Long, NumSheets As Integer, peakNum As Integer, fitNum As Integer, wbTarget As Workbook
     
     If strAna = "FitRatioAnalysis" Then
         peakNum = sheetFit.Cells(3, para + 1).Value         ' # of Fit peaks
@@ -6704,9 +7288,11 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
     Next
     
     n = cmp     ' position of comp to be continued adding
+    Dim compOpened As String   ' v9.07: name of the comparison workbook this loop opened ("" if none)
     graphexist = 0
     
     For Each Target In OpenFileName
+        compOpened = vbNullString
         If StrComp(Target, ActiveWorkbook.FullName, 1) = 0 Then
             graphexist = 1     ' in case the original file opens
             GoTo SkipOpen
@@ -6716,6 +7302,16 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         
         If Not WorkbookOpen(strTest) Then
             Workbooks.Open Target
+            compOpened = strTest
+            ' v9.07: a file saved by an older "comp" run with its window hidden
+            ' opens hidden and cannot be activated - show it before Activate.
+            Dim wCmp As Window
+            On Error Resume Next
+            For Each wCmp In Workbooks(strTest).Windows
+                If Not wCmp.Visible Then compRepairList = compRepairList & "|" & strTest & "|"
+                wCmp.Visible = True
+            Next wCmp
+            On Error GoTo 0
             Workbooks(strTest).Activate
             j = 0
             If Err.Number > 0 Then
@@ -6725,30 +7321,66 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
                 MsgBox "Error in " & Target
                 GoTo SkipOpen
             End If
+            ' Capture an explicit reference to this workbook BEFORE hiding its
+            ' window below: hiding the window Excel just activated hands
+            ' ActiveWorkbook back to whichever workbook was active before this
+            ' loop opened it (normally the caller) - Excel cannot leave "the
+            ' active window" pointing at a hidden window. Every ExistSheet/
+            ' Sheets(...) check further down in this Sub that is meant to ask
+            ' "does THIS comparison workbook have this sheet?" must go through
+            ' wbTarget (via ExistSheetInWb) instead of the implicit
+            ' ActiveWorkbook, or it silently checks the caller's workbook
+            ' instead - the root cause of the "Subscript out of range" crash
+            ' at Workbooks(Target).Sheets(strCpa).Activate below.
+            Set wbTarget = ActiveWorkbook
+            ' Hide this window immediately - EachComp (shared by GetCompare,
+            ' FitAnalysis, FitRatioAnalysis) opens/reads/closes one comparison
+            ' file after another, and each Open+Activate creates/raises a
+            ' genuinely separate top-level window in modern (SDI) Excel.
+            ' Application.ScreenUpdating only suppresses redraws *within* a
+            ' window - it can't stop a different window being created/brought
+            ' forward, so every comparison file flashed on screen regardless
+            ' of ScreenUpdating.
+            On Error Resume Next
+            wbTarget.Windows(1).Visible = False   ' v9.07: this workbook's window, not whichever is active
+            On Error GoTo 0
         Else
             Workbooks(strTest).Activate
+            Set wbTarget = ActiveWorkbook
             strLabel = ActiveSheet.Name
             j = 1
         End If
-        
+
         strSheetDataName = mid$(Target, InStrRev(Target, backSlash) + 1, Len(Target) - InStrRev(Target, backSlash) - 5)
-        If ExistSheet(strSheetDataName) = False Then
+        If ExistSheetInWb(wbTarget, strSheetDataName) = False Then
             Do
                 strSheetDataName = mid$(strSheetDataName, 1, Len(strSheetDataName) - 1)
                 If Len(strSheetDataName) = 0 Then
-                    For ns = Sheets.Count To 1 Step -1
-                        Sheets(ns).Activate
-                        If StrComp(mid$(ActiveSheet.Name, 1, 6), "Graph_", 1) = 0 Then
-                            strSheetDataName = mid$(ActiveSheet.Name, 7, Len(ActiveSheet.Name) - 6)
+                    ' This loop counts DOWN (Sheets.Count To 1), so its last
+                    ' iteration is ns = 1 - but the bail-out below compared
+                    ' ns to "NumSheets", a variable never assigned anywhere
+                    ' above this point in the Sub (so it was stuck at its
+                    ' default 0, a value ns counting down to 1 never reaches).
+                    ' That made the "no Graph_ sheet found anywhere" bail-out
+                    ' dead code: the loop just exhausted silently, leaving
+                    ' strSheetDataName = "", which then sent the outer Do loop
+                    ' into mid$(strSheetDataName, 1, Len(strSheetDataName) - 1)
+                    ' with Len=0 (Length=-1) - Mid$ rejects a negative Length
+                    ' with runtime error 5, crashing here instead of showing
+                    ' the intended message. Checking ns = 1 (this loop's real
+                    ' terminal value) restores the safety net.
+                    For ns = wbTarget.Sheets.Count To 1 Step -1
+                        If StrComp(mid$(wbTarget.Sheets(ns).Name, 1, 6), "Graph_", 1) = 0 Then
+                            strSheetDataName = mid$(wbTarget.Sheets(ns).Name, 7, Len(wbTarget.Sheets(ns).Name) - 6)
                             'MsgBox ("No data sheet is available, but " & ActiveSheet.Name & " is found to be compared.")
                             Exit For
-                        ElseIf ns = NumSheets Then
+                        ElseIf ns = 1 Then
                             MsgBox ("No data or graph sheet are found. Check the worksheet name corresponded to the sheet names.")
                             GoTo SkipOpen
                         End If
                     Next
                 End If
-            Loop Until ExistSheet("Graph_" + strSheetDataName)
+            Loop Until ExistSheetInWb(wbTarget, "Graph_" + strSheetDataName)
         End If
         
         If StrComp(mid$(strAna, 1, 3), "Fit", 1) = 0 Then    ' FitAnalysis, FitComp, FitRatioAnalysis
@@ -6771,11 +7403,11 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         
         Target = mid$(Target, InStrRev(Target, backSlash) + 1, Len(Target) - InStrRev(Target, backSlash) - 5) + ".xlsx"
         
-        If ExistSheet(strCpa) Then
-            Workbooks(Target).Sheets(strCpa).Activate
+        If ExistSheetInWb(wbTarget, strCpa) Then
+            wbTarget.Sheets(strCpa).Activate
             If Cells(2, 1).Value = "" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
@@ -6783,73 +7415,82 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
                 GoTo SkipOpen
             End If
         Else
-            NumSheets = Sheets.Count
+            NumSheets = wbTarget.Sheets.Count
             strCpa = ""
             For ns = 1 To NumSheets
-                Sheets(ns).Activate
                 If StrComp(mid$(strAna, 1, 3), "Fit", 1) = 0 Then
-                    If strAna = "FitRatioAnalysis" And mid$(ActiveSheet.Name, 1, 4) = "Ana_" Then
-                        If ExistSheet(mid$(ActiveSheet.Name, 5, Len(ActiveSheet.Name) - 4)) Then
-                            strCpa = ActiveSheet.Name
+                    If strAna = "FitRatioAnalysis" And mid$(wbTarget.Sheets(ns).Name, 1, 4) = "Ana_" Then
+                        If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 5, Len(wbTarget.Sheets(ns).Name) - 4)) Then
+                            strCpa = wbTarget.Sheets(ns).Name
                             Exit For
                         End If
-                    ElseIf mid$(ActiveSheet.Name, 1, 9) = "Fit_Norm_" Then
-                        If ExistSheet(mid$(ActiveSheet.Name, 10, Len(ActiveSheet.Name) - 9)) Then
-                            strCpa = ActiveSheet.Name
+                    ElseIf mid$(wbTarget.Sheets(ns).Name, 1, 9) = "Fit_Norm_" Then
+                        If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 10, Len(wbTarget.Sheets(ns).Name) - 9)) Then
+                            strCpa = wbTarget.Sheets(ns).Name
                             Exit For
                         End If
-                    ElseIf mid$(ActiveSheet.Name, 1, 9) = "Fit_Edge_" Then
-                        If ExistSheet(mid$(ActiveSheet.Name, 10, Len(ActiveSheet.Name) - 9)) Then
-                            strCpa = ActiveSheet.Name
+                    ElseIf mid$(wbTarget.Sheets(ns).Name, 1, 9) = "Fit_Edge_" Then
+                        If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 10, Len(wbTarget.Sheets(ns).Name) - 9)) Then
+                            strCpa = wbTarget.Sheets(ns).Name
                             Exit For
                         End If
                     Else
-                        If mid$(ActiveSheet.Name, 1, 4) = "Fit_" Then
-                            If ExistSheet(mid$(ActiveSheet.Name, 5, Len(ActiveSheet.Name) - 4)) Then
-                                strCpa = ActiveSheet.Name
+                        If mid$(wbTarget.Sheets(ns).Name, 1, 4) = "Fit_" Then
+                            If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 5, Len(wbTarget.Sheets(ns).Name) - 4)) Then
+                                strCpa = wbTarget.Sheets(ns).Name
                                 Exit For
                             End If
                         End If
                     End If
                 ElseIf StrComp(strAna, "Graph_Norm", 1) = 0 Then
-                    If mid$(ActiveSheet.Name, 1, 11) = "Graph_Norm_" Then
-                        If ExistSheet(mid$(ActiveSheet.Name, 12, Len(ActiveSheet.Name) - 11)) Then
-                            strCpa = ActiveSheet.Name
+                    If mid$(wbTarget.Sheets(ns).Name, 1, 11) = "Graph_Norm_" Then
+                        If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 12, Len(wbTarget.Sheets(ns).Name) - 11)) Then
+                            strCpa = wbTarget.Sheets(ns).Name
                             Exit For
                         End If
                     End If
                 ElseIf StrComp(strAna, "Graph_Edge", 1) = 0 Then
-                    If mid$(ActiveSheet.Name, 1, 11) = "Graph_Edge_" Then
-                        If ExistSheet(mid$(ActiveSheet.Name, 12, Len(ActiveSheet.Name) - 11)) Then
-                            strCpa = ActiveSheet.Name
+                    If mid$(wbTarget.Sheets(ns).Name, 1, 11) = "Graph_Edge_" Then
+                        If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 12, Len(wbTarget.Sheets(ns).Name) - 11)) Then
+                            strCpa = wbTarget.Sheets(ns).Name
                             Exit For
                         End If
                     End If
                 Else
-                    If mid$(ActiveSheet.Name, 1, 6) = "Graph_" Then
-                        If ExistSheet(mid$(ActiveSheet.Name, 7, Len(ActiveSheet.Name) - 6)) Then
-                            strCpa = ActiveSheet.Name
+                    If mid$(wbTarget.Sheets(ns).Name, 1, 6) = "Graph_" Then
+                        If ExistSheetInWb(wbTarget, mid$(wbTarget.Sheets(ns).Name, 7, Len(wbTarget.Sheets(ns).Name) - 6)) Then
+                            strCpa = wbTarget.Sheets(ns).Name
                             Exit For
                         End If
                     End If
                 End If
             Next
-            
+
             If strCpa = "" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
                 End If
                 GoTo SkipOpen
+            Else
+                ' strCpa was located via the fallback search above (the exact
+                ' expected sheet name wasn't found in wbTarget), so - unlike
+                ' the ExistSheetInWb branch above, which activates it directly
+                ' - nothing has activated it yet. The strl(5) checks and the
+                ' sheetTarget resolution further down both read unqualified
+                ' Cells/rely on the found sheet being active, so without this
+                ' they'd read whatever sheet was last active in wbTarget
+                ' instead of the one just found here.
+                wbTarget.Sheets(strCpa).Activate
             End If
         End If
         
         If strl(5) = 1 Then
             If Not Cells(2, 1).Value = "PE shifts" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
@@ -6859,7 +7500,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         ElseIf strl(5) = 2 Then
             If Not Cells(2, 1).Value = "PE" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
@@ -6869,7 +7510,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         ElseIf strl(5) = 3 Then
             If Not Cells(2, 1).Value = "KE shifts" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
@@ -6879,7 +7520,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         ElseIf strl(5) = 4 Then
             If Not Cells(2, 1).Value = "Shifts" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
@@ -6889,7 +7530,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
         ElseIf strl(5) = 5 Then
             If Not Cells(2, 1).Value = "x offset" Then
                 If j = 0 Then
-                    Workbooks(Target).Close True
+                    Call CloseCompWorkbook(CStr(Target))
                 Else
                     Workbooks(Target).Sheets(strLabel).Activate
                     j = 0
@@ -6900,9 +7541,9 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
 
         If StrComp(mid$(strCpa, 1, 6), "Graph_", 1) = 0 Then
             If StrComp(mid$(strCpa, 1, 11), "Graph_Norm_", 1) = 0 Then
-                If ExistSheet("Graph_Norm_" + strSheetDataName) Then
+                If ExistSheetInWb(wbTarget, "Graph_Norm_" + strSheetDataName) Then
                     Set sheetTarget = Workbooks(Target).Worksheets("Graph_Norm_" + strSheetDataName)
-                ElseIf ExistSheet("Graph_Norm_" + mid$(strSheetDataName, 1, 11)) Then
+                ElseIf ExistSheetInWb(wbTarget, "Graph_Norm_" + mid$(strSheetDataName, 1, 11)) Then
                     Set sheetTarget = Workbooks(Target).Worksheets("Graph_Norm_" + mid$(strSheetDataName, 1, 11))
                     strSheetDataName = mid$(strSheetDataName, 1, 11)
                 Else
@@ -6910,9 +7551,9 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
                 End If
 '                Debug.Print "Graph_Norm_" + strSheetDataName
             ElseIf StrComp(mid$(strCpa, 1, 11), "Graph_Edge_", 1) = 0 Then
-                If ExistSheet("Graph_Edge_" + strSheetDataName) Then
+                If ExistSheetInWb(wbTarget, "Graph_Edge_" + strSheetDataName) Then
                     Set sheetTarget = Workbooks(Target).Worksheets("Graph_Edge_" + strSheetDataName)
-                ElseIf ExistSheet("Graph_Edge_" + mid$(strSheetDataName, 1, 11)) Then
+                ElseIf ExistSheetInWb(wbTarget, "Graph_Edge_" + mid$(strSheetDataName, 1, 11)) Then
                     Set sheetTarget = Workbooks(Target).Worksheets("Graph_Edge_" + mid$(strSheetDataName, 1, 11))
                     strSheetDataName = mid$(strSheetDataName, 1, 11)
                 Else
@@ -6920,9 +7561,9 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
                 End If
 '                Debug.Print "Graph_Norm_" + strSheetDataName
             Else
-                If ExistSheet("Graph_" + strSheetDataName) Then
+                If ExistSheetInWb(wbTarget, "Graph_" + strSheetDataName) Then
                     Set sheetTarget = Workbooks(Target).Worksheets("Graph_" + strSheetDataName)
-                ElseIf ExistSheet("Graph_" + mid$(strSheetDataName, 1, 11)) Then
+                ElseIf ExistSheetInWb(wbTarget, "Graph_" + mid$(strSheetDataName, 1, 11)) Then
                     Set sheetTarget = Workbooks(Target).Worksheets("Graph_" + mid$(strSheetDataName, 1, 11))
                     strSheetDataName = mid$(strSheetDataName, 1, 11)
                 Else
@@ -7029,7 +7670,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
             Next
 
             If j = 0 Then
-                Workbooks(Target).Close True
+                Call CloseCompWorkbook(CStr(Target))
             Else
                 Workbooks(Target).Sheets(strLabel).Activate
                 j = 0
@@ -7067,7 +7708,7 @@ Sub EachComp(ByRef OpenFileName As Variant, strAna As String, fcmp As Variant, s
             Next
             
             If j = 0 Then
-                Workbooks(Target).Close True
+                Call CloseCompWorkbook(CStr(Target))
             Else
                 Workbooks(Target).Sheets(strLabel).Activate
                 j = 0
@@ -7222,7 +7863,7 @@ AESmode:
         Set dataKeGraph = Range(Cells(10 + (imax), (4 + (n * 3))), Cells((2 * imax - 1), (4 + (n * 3))))
         
         If j = 0 Then
-            Workbooks(Target).Close True
+            Call CloseCompWorkbook(CStr(Target))
         Else
             Workbooks(Target).Sheets(strLabel).Activate
             j = 0
@@ -7241,6 +7882,19 @@ AESmode:
             If Cells(44, para + 12).Value > 0 Then p = p + 1
             p = p + n + 1
         End If
+
+        ' The "Else" branch above assumes chem/XPS/AES peak-marker series
+        ' already exist on this chart (from Cells(42/43/44, para+12), which
+        ' can be stale leftovers copied from an earlier ElemXPS run on the
+        ' raw data sheet rather than series actually plotted on THIS chart -
+        ' e.g. re-running a comparison on a sheet whose chart never got
+        ' XPS/AES marker series added). p then points past the last real
+        ' series, and ActiveChart.SeriesCollection(p) raises a runtime error
+        ' instead of overwriting a comparison series. Pad with NewSeries so
+        ' the target index always exists - a no-op when Count already >= p.
+        Do While ActiveChart.SeriesCollection.Count < p
+            ActiveChart.SeriesCollection.NewSeries
+        Loop
 
         With ActiveChart.SeriesCollection(p)
             .ChartType = xlXYScatterLinesNoMarkers
@@ -7263,6 +7917,11 @@ AESmode:
                 If n > ncomp - 1 Then
                    ActiveChart.SeriesCollection.NewSeries
                 End If
+
+                Do While ActiveChart.SeriesCollection.Count < p
+                    ActiveChart.SeriesCollection.NewSeries
+                Loop
+
                 With ActiveChart.SeriesCollection(p)
                     .ChartType = xlXYScatterLinesNoMarkers
                     '.Name = Cells(1, 5 + (n * 3)).Value
@@ -7301,6 +7960,11 @@ AESmode:
         Cells(9 + (imax), (6 + (n * 3))).Value = strl(3) + strNorm + strTest
         n = n + 1
 SkipOpen:
+        ' v9.07: a comparison workbook this loop opened but did not reach a
+        ' close for (one of the early GoTo SkipOpen exits above) used to stay
+        ' open with its window hidden. Close it unsaved via CloseCompWorkbook
+        ' (which also repairs a file that was opened hidden).
+        If Len(compOpened) > 0 Then Call CloseCompWorkbook(compOpened)
     Next Target
     
     fcmp = C3       ' peak parameters added
@@ -8014,15 +8678,20 @@ Function ShirleyIteration(Tol As Single, maxit As Integer, C1 As Variant, C2 As 
             
             If ksum <> 0 Then ksum = (bgend - base) / ksum
             
+            ' v9.07: running partial sum - for each n the old inner loop rebuilt
+            ' the same q = 1..n-1 sum from zero; adding one term per n performs
+            ' exactly the same sequence of Single additions (bit-identical),
+            ' in O(p) instead of O(p^2) per iteration.
+            ysum = 0
             For n = 1 To p
-                ysum = 0
-                
-                For q = 1 To n - 1
+                If n > 1 Then
+                    q = n - 1
                     ysum = ysum + (C1(q + 1, 1) - C1(q, 1)) * 0.5 * (C2(q, 1) + C2(q + 1, 1) - 2 * base - B(q, 1) - B(q + 1, 1))
-                Next
+                End If
                 
                 Bnew(n, 1) = ksum * ysum
             Next
+            q = p       ' terminal value the old inner loop left in the global q
         Else
             ksum = 0
             
@@ -8032,15 +8701,17 @@ Function ShirleyIteration(Tol As Single, maxit As Integer, C1 As Variant, C2 As 
             
             If ksum <> 0 Then ksum = (bgend - base) / ksum
             
+            ' v9.07: running partial sum (see the PE branch above) - q = p-1..n
+            ysum = 0
             For n = p To 1 Step -1
-                ysum = 0
-                
-                For q = p - 1 To n Step -1
+                If n < p Then
+                    q = n
                     ysum = ysum + (C1(q, 1) - C1(q + 1, 1)) * 0.5 * (C2(q, 1) + C2(q + 1, 1) - 2 * base - B(q, 1) - B(q + 1, 1))
-                Next
+                End If
                 
                 Bnew(n, 1) = ksum * ysum
             Next
+            q = 0       ' terminal value the old inner loop left in the global q
         End If
         
         rsum = 0
@@ -8070,6 +8741,31 @@ Function ShirleyIteration(Tol As Single, maxit As Integer, C1 As Variant, C2 As 
     Loop
 End Function
 
+Function BG_StepE() As Double
+' v9.09: energy step of the fit range (eV), used to turn the peak sums in the
+' Shirley/Narrow-Shirley formulas into integrals (s in eV^-1, as in the paper).
+    If endR > startR Then
+        BG_StepE = Abs(Cells(startR + 1, 1).Value - Cells(startR, 1).Value)
+    Else
+        BG_StepE = 1
+    End If
+    If BG_StepE <= 0 Then BG_StepE = 1
+End Function
+
+Function BG_Num(ByVal v As Double) As String
+' v9.09: number as formula text, always with "." as decimal mark.
+    BG_Num = Trim$(Str$(v))
+    If Left$(BG_Num, 1) = "." Then BG_Num = "0" & BG_Num
+End Function
+
+Function SVSC_sFormula() As String
+' v9.09: SVSC parameter s (eV^-1) of the active Shirley background,
+' s = |I_start - I_end| / (integral of the fitted peaks)   (Herrera-Gomez et al.,
+' J. Phys. Chem. C 2025, 129, 22624, eq 3). The 9.08 cell showed
+' |B2-B3|/range, i.e. tolerance and max iteration, not the Shirley parameter.
+    SVSC_sFormula = "=ABS(R2C3-R3C3)/(" & BG_Num(BG_StepE()) & "*ABS(SUM(R" & startR & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")))"
+End Function
+
 Sub ShirleyActiveSetup()    ' simultaneous mode
     If Cells(8, 101).Value = 0 And fileNum = 1 Then
         Cells(1, 2).Value = "ABG"
@@ -8083,43 +8779,66 @@ Sub ShirleyActiveSetup()    ' simultaneous mode
         If Cells(3, 3).Font.Bold = "False" Then Cells(3, 3).Value = Cells(endR, 2).Value
         Cells(4, 1).Value = Cells(4, 1).Value & "/Sf. eV-1"
         Cells(5, 1).Value = Cells(5, 1).Value & "/% Sf varied"
-        Cells(4, 3).FormulaR1C1 = "=Abs(R2C2-R3C2)/Abs(R16C2-R17C2)"    ' eV-1
+        If j > 0 And endR > startR Then Cells(4, 3).FormulaR1C1 = SVSC_sFormula()    ' v9.09: s_SVSC (eV-1), was |B2-B3|/range
         Cells(5, 3).Value = 40
     End If
     
+    ' v9.07: build the per-row BG formulas in an array and write the column
+    ' with ONE Range.FormulaR1C1 assignment instead of one cell write per row
+    ' (this Sub runs on every pass of FitCurve's Resolve loop; single-cell
+    ' formula writes are slow round trips on Mac Excel). Same formula text in
+    ' every cell; the loops keep their direction, so the global k ends the same.
+    Dim fA3() As Variant
+    If endR >= startR Then ReDim fA3(1 To endR - startR + 1, 1 To 1)
     If Cells(20 + sftfit, 2).Value = "Ab" Then ' for PE
         For k = startR To endR Step 1
-            Cells(k, 3).FormulaR1C1 = "=R2C3 + (R3C3 - R2C3) * Sum(R" & startR & "C" & (5 + j) & ":R" & k & "C" & (5 + j) & ")/Sum(R" & startR & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")"
+            fA3(k - startR + 1, 1) = "=R2C3 + (R3C3 - R2C3) * Sum(R" & startR & "C" & (5 + j) & ":R" & k & "C" & (5 + j) & ")/Sum(R" & startR & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")"
         Next
     Else        ' for BE
         For k = endR To startR Step -1
-            Cells(k, 3).FormulaR1C1 = "=R3C3 + (R2C3 - R3C3) * Sum(R" & k & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")/Sum(R" & startR & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")"
+            fA3(k - startR + 1, 1) = "=R3C3 + (R2C3 - R3C3) * Sum(R" & k & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")/Sum(R" & startR & "C" & (5 + j) & ":R" & endR & "C" & (5 + j) & ")"
         Next
     End If
+    If endR >= startR Then Range(Cells(startR, 3), Cells(endR, 3)).FormulaR1C1 = fA3
     
     If Cells(2, 3).Font.Bold = "True" Then
         SolverAdd CellRef:=Cells(2, 3), Relation:=2, FormulaText:=Cells(2, 3).Value
     Else
-        If Cells(20 + sftfit, 2).Value = "Ab" Then ' for PE
-            SolverAdd CellRef:=Cells(2, 3), Relation:=1, FormulaText:=Cells(endR, 2).Value * (1 + Cells(5, 3).Value / 100) ' max
-            SolverAdd CellRef:=Cells(2, 3), Relation:=3, FormulaText:=Cells(endR, 2).Value * (1 - Cells(5, 3).Value / 100) ' min
-        Else
+        ' v9.09: same limits for BE and "Ab" (C2 is the first-row level in both)
             SolverAdd CellRef:=Cells(2, 3), Relation:=1, FormulaText:=Cells(startR, 2).Value * (1 + Cells(5, 3).Value / 100) ' max
             SolverAdd CellRef:=Cells(2, 3), Relation:=3, FormulaText:=Cells(startR, 2).Value * (1 - Cells(5, 3).Value / 100) ' min
-        End If
     End If
     If Cells(3, 3).Font.Bold = "True" Then
         SolverAdd CellRef:=Cells(3, 3), Relation:=2, FormulaText:=Cells(3, 3).Value
     Else
-        If Cells(20 + sftfit, 2).Value = "Ab" Then ' for PE
-            SolverAdd CellRef:=Cells(3, 3), Relation:=1, FormulaText:=Cells(startR, 2).Value * (1 + Cells(5, 3).Value / 100) ' max
-            SolverAdd CellRef:=Cells(3, 3), Relation:=3, FormulaText:=Cells(startR, 2).Value * (1 - Cells(5, 3).Value / 100) ' min
-        Else
             SolverAdd CellRef:=Cells(3, 3), Relation:=1, FormulaText:=Cells(endR, 2).Value * (1 + Cells(5, 3).Value / 100) ' max
             SolverAdd CellRef:=Cells(3, 3), Relation:=3, FormulaText:=Cells(endR, 2).Value * (1 - Cells(5, 3).Value / 100) ' min
-        End If
     End If
-    
+    ' v9.10: s_SVSC >= 0 as in the paper - the step only rises toward higher BE
+    ' (higher photon energy in "Ab"), i.e. C2 >= C3 for BE and C3 >= C2 for
+    ' "Ab". Through 9.09 the +-% limits let a weak step turn negative. Left out
+    ' when both ends are fixed (bold), or when the limits leave no I_start >=
+    ' I_end, so a dataset that slopes the other way still fits as before.
+    Dim rHi As Long, rLo As Long, hiMax As Double, loMin As Double
+    If Cells(20 + sftfit, 2).Value = "Ab" Then ' for PE: C3 (endR) is the high end
+        rHi = 3: rLo = 2
+    Else
+        rHi = 2: rLo = 3
+    End If
+    If Cells(2, 3).Font.Bold = "False" Or Cells(3, 3).Font.Bold = "False" Then
+        If Cells(rHi, 3).Font.Bold = "True" Then
+            hiMax = Cells(rHi, 3).Value
+        Else
+            hiMax = Cells(IIf(rHi = 2, startR, endR), 2).Value * (1 + Cells(5, 3).Value / 100)
+        End If
+        If Cells(rLo, 3).Font.Bold = "True" Then
+            loMin = Cells(rLo, 3).Value
+        Else
+            loMin = Cells(IIf(rLo = 2, startR, endR), 2).Value * (1 - Cells(5, 3).Value / 100)
+        End If
+        If hiMax >= loMin Then SolverAdd CellRef:=Cells(rHi, 3), Relation:=3, FormulaText:="$C$" & rLo
+    End If
+
     SolverAdd CellRef:=Cells(4, 3), Relation:=2, FormulaText:=Cells(4, 3).Value
     SolverAdd CellRef:=Cells(5, 3), Relation:=2, FormulaText:=Cells(5, 3).Value
     [A2:A5].Interior.Color = RGB(156, 204, 101)    '43
@@ -8205,7 +8924,7 @@ Sub VictoreenBG()
         End If
     Next
 
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
     [A2:A6].Interior.Color = RGB(156, 204, 101)    '43
     [B2:B6].Interior.Color = RGB(197, 225, 165)    '35
@@ -8272,7 +8991,7 @@ Sub PolynominalShirleyBG()
         Range(Cells(startR, 3), Cells(endR, 3)) = Cells(endR, 2).Value
     End If
     
-    If strBG3 = "ab" Then Exit Sub
+    If strBG3 = "ab" Then Call RestoreAppState: Exit Sub
     
     C1 = Range(Cells(startR, 1), Cells(endR, 1))    'C
     C2 = Range(Cells(startR, 2), Cells(endR, 2))    'A
@@ -8323,7 +9042,7 @@ Sub PolynominalShirleyBG()
         End If
     Next
     
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
     
     Range(Cells(6, 1), Cells(10, 1)).Interior.Color = RGB(156, 204, 101)   '43
@@ -8400,7 +9119,7 @@ Sub ErfBG() ' "error function" developing phase, Fit well after the Shirley BG p
 
     SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
-    
+
     Range(Cells(6, 1), Cells(7, 1)).Interior.Color = RGB(156, 204, 101)  '43
     Range(Cells(6, 2), Cells(7, 2)).Interior.Color = RGB(197, 225, 165)  '35
 End Sub
@@ -8469,7 +9188,7 @@ Sub TangentArcBG()
         End If
     Next
 
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
     Range(Cells(6, 1), Cells(7, 1)).Interior.Color = RGB(156, 204, 101)  '43
     Range(Cells(6, 2), Cells(7, 2)).Interior.Color = RGB(197, 225, 165)  '35
@@ -8540,7 +9259,7 @@ Sub PolynominalBG()
         End If
     Next
     
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
 End Sub
 
@@ -8610,12 +9329,12 @@ Sub PolynominalNormalBG()   ' this is non-normalized x ; used for tau plot (opti
         End If
     Next
     
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
 End Sub
 
 Function TougaardIteration(C1 As Variant, C2 As Variant, Tol As Single, maxit As Integer, tB As Single, tC As Single, tCd As Single, tD As Single, mode As String) As Variant
-    Dim Bnew As Variant, ysum As Single, rsum As Single
+    Dim Bnew As Variant, ysum As Single, rsum As Single, ys() As Single
     
     p = UBound(C1)
     Bnew = C1
@@ -8623,30 +9342,42 @@ Function TougaardIteration(C1 As Variant, C2 As Variant, Tol As Single, maxit As
     For n = 1 To p
         Bnew(n, 1) = 0
     Next
+
+    ' v9.07: the O(p^2) Tougaard integral below depends only on C1, C2, tC,
+    ' tCd and tD - none of which change inside the Do loop (only tB does) - so
+    ' it is computed once here instead of on every iteration (maxit is 100 for
+    ' the Shirley+Tougaard/Narrow/PolyTougaard BGs). Same expressions, same
+    ' Single accumulation order, so every ys(n) - and hence every Bnew value
+    ' and the final n/q/k - is bit-for-bit what the old loop produced.
+    ReDim ys(1 To p)
+    If mode = "Ab" Then ' for PE
+        For n = p To 1 Step -1
+            ysum = 0
+            
+            For q = p To n Step -1
+                ysum = ysum + (C2(q, 1)) * (C1(q, 1) - C1(n, 1)) * (C1(2, 1) - C1(1, 1)) / ((tC + tCd * (C1(q, 1) - C1(n, 1)) ^ 2) ^ 2 + tD * (C1(q, 1) - C1(n, 1)) ^ 2)
+            Next
+            
+            ys(n) = ysum
+        Next
+    Else
+        For n = p To 1 Step -1
+            ysum = 0
+            
+            For q = p To n Step -1
+                ysum = ysum + (C2(q, 1)) * (C1(n, 1) - C1(q, 1)) * (C1(1, 1) - C1(2, 1)) / ((tC + tCd * (C1(n, 1) - C1(q, 1)) ^ 2) ^ 2 + tD * (C1(n, 1) - C1(q, 1)) ^ 2)
+            Next
+            
+            ys(n) = ysum
+        Next
+    End If
+
     k = 0
     Do
         k = k + 1
-        If mode = "Ab" Then ' for PE
-            For n = p To 1 Step -1
-                ysum = 0
-                
-                For q = p To n Step -1
-                    ysum = ysum + (C2(q, 1)) * (C1(q, 1) - C1(n, 1)) * (C1(2, 1) - C1(1, 1)) / ((tC + tCd * (C1(q, 1) - C1(n, 1)) ^ 2) ^ 2 + tD * (C1(q, 1) - C1(n, 1)) ^ 2)
-                Next
-                
-                Bnew(n, 1) = ysum * tB + C2(p, 1)
-            Next
-        Else
-            For n = p To 1 Step -1
-                ysum = 0
-                
-                For q = p To n Step -1
-                    ysum = ysum + (C2(q, 1)) * (C1(n, 1) - C1(q, 1)) * (C1(1, 1) - C1(2, 1)) / ((tC + tCd * (C1(n, 1) - C1(q, 1)) ^ 2) ^ 2 + tD * (C1(n, 1) - C1(q, 1)) ^ 2)
-                Next
-                
-                Bnew(n, 1) = ysum * tB + C2(p, 1)
-            Next
-        End If
+        For n = p To 1 Step -1
+            Bnew(n, 1) = ys(n) * tB + C2(p, 1)
+        Next
         
         rsum = Bnew(1, 1) - C2(1, 1)
         If Abs(rsum) < (Tol * Bnew(1, 1)) Or maxit <= 1 Then
@@ -8902,12 +9633,23 @@ Sub PolynominalTougaardBG()
         End If
     Next
     
-    SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+    SolverSolve UserFinish:=True
     SolverFinish KeepFinal:=1
 
     [A2:A10].Interior.Color = RGB(156, 204, 101)    '43
     [B2:B10].Interior.Color = RGB(197, 225, 165)    '35
 End Sub
+
+Function ABG_Vars(ByVal r0 As Long) As Range
+' v9.09: variable cells of an active-background (ABG) fit - the background
+' parameters in columns B:C and the peak parameters from column E on, rows r0
+' to 10. Column D is left out: it holds the row labels ("BE", "FWHM1", ...),
+' and Solver rejects a variable range that contains text ("Error in model",
+' result 13) without changing anything. Through 9.08 every ABG fit used the
+' single range B:(4+j), which includes column D, so Solver never ran in ABG
+' mode and neither the background nor the peaks were fitted.
+    Set ABG_Vars = Union(Range(Cells(r0, 2), Cells(7 + sftfit2 - 2, 3)), Range(Cells(r0, 5), Cells(7 + sftfit2 - 2, 4 + j)))
+End Function
 
 Sub SolverSetup()
     If modePre = 1 Then      ' simple results with quick time
@@ -8936,7 +9678,46 @@ Sub SolverSetupEF()      ' Accurate results with quite long time
 End Sub
 
 Function HideWindow(Reason As Integer)
-    HideWindow = True
+' Solver's per-trial callback. Only FitCurve's own outer Resolve: loop still
+' wires this via SolverSolve's ShowRef:="HideWindow" - every individual BG-
+' fitting Sub's own SolverSolve call (Shirley*BG, Polynominal*BG, TougaardBG,
+' ErfBG, TangentArcBG, VictoreenBG, XponetialBG, FitEF, FitSigmoid,
+' FitDoubleSigmoid, FitSAXS, FitUDF, GetNormalize's lcmb/extr fits) used to
+' wire it too, but passing ANY ShowRef argument makes Solver force a screen
+' repaint before every trial's callback regardless of Application.ScreenUpdating
+' (see FitCurve's own comment) - removed there to stop that, leaving only
+' this one call still wired. Reason 1 = the "Show
+' Trial Solution" dialog would appear (only when Solver's "Show Iteration
+' Results"/StepThru option is on - SolverSetup sets StepThru:=False, so this
+' shouldn't fire in practice, handled here only defensively). Reason 2-5 = a
+' Solver limit (max time/iterations/subproblems/integer solutions) was hit
+' WITHOUT full convergence - i.e. exactly the "fitting did not converge" case.
+'
+' A previous fix here returned True unconditionally for every Reason,
+' reasoning that True suppresses Solver's own dialog. That was backwards: per
+' Solver's ShowRef contract, True means "Continue" (as if the user clicked
+' Continue) and False means "Stop" (as if the user clicked Stop) - it does not
+' by itself control whether a dialog is shown. Returning True for Reason 2-5
+' told Solver to keep going past its own time/iteration limits instead of
+' stopping, so a badly-converging fit could run very long and could still end
+' up hitting Solver's native "Show Trial Solution" dialog with Continue/Stop
+' buttons - and neither button gives a good outcome here: Stop leaves the
+' sheet mid-fit without running the rest of FitCurve/GetOutFit, and Continue
+' just resumes the same non-convergent solve.
+'
+' Returning False for Reason 2-5 makes Solver stop right there, silently, and
+' fall through to this same Sub's `SolverFinish KeepFinal:=1` call that
+' follows every SolverSolve here - which already keeps whatever trial values
+' were last found. That's exactly the outcome FitCurve's own outer iteration-
+' limit handling (fileNum >= Cells(17,101).Value) expects: no dialog, no long
+' hang, and the rest of FitCurve/GetOutFit still runs normally on the sheet
+' with the best values found so far.
+    Select Case Reason
+    Case 1
+        HideWindow = True   ' Continue past the (disabled) step-thru pause
+    Case Else
+        HideWindow = False  ' Stop silently on a limit; SolverFinish keeps the last trial
+    End Select
 End Function
 
 Sub descriptSigfit()
@@ -9021,8 +9802,20 @@ Sub descriptSigfit()
     If Not (Cells(14, 1).Comment Is Nothing) Then Cells(14, 1).Comment.Delete
 End Sub
 
+Sub FitEq_ReadX(ByRef xv As Variant, ByRef xc As Variant, ByVal nPk As Integer)
+' v9.07 helper for FitEquations' per-point shape loops (SL, LN, DSL): one
+' block read of the energy column instead of one cell read per point. One
+' extra row is read so the result is always a 2-D array (even for numData=1);
+' only rows 1..numData are used. Unqualified Cells = the active Fit sheet,
+' exactly as in the loops it replaces.
+    xv = Range(Cells(startR, 1), Cells(startR + numData, 1)).Value
+    xc = Cells(2, (4 + nPk)).Value
+End Sub
+
 Sub FitEquations()
     Dim rng As Range, imax As Integer, npa As Integer, pts As Points, pt As Point
+    Dim xvFE As Variant, xcFE As Variant, fAFE() As Variant   ' v9.07: block energies / peak centre / row formulas for the SL, LN, DSL loops
+    Dim vgF As String, vgE As String, vgEta As String, vgX As String            ' v9.07: pieces of the Voigt (V) formula
     
     Set rng = Range(Cells(startR, 1), Cells(endR, 1))
     
@@ -9104,7 +9897,7 @@ Sub FitEquations()
         If IsNumeric(Cells(7, (4 + n))) = False Then
             If Cells(11, (4 + n)).Value = "TGL" Or Cells(11, (4 + n)).Value = "GL" Then
                 Cells(7, (4 + n)) = 0.5
-            ElseIf Cells(11, (4 + n)).Value = "L" Or mid$(Cells(11, (4 + n)).Value, 1, 2) = "DS" Or Cells(11, (4 + n)).Value = "SL" Or Cells(11, (4 + n)).Value = "F" Then
+            ElseIf Cells(11, (4 + n)).Value = "L" Or mid$(Cells(11, (4 + n)).Value, 1, 2) = "DS" Or Cells(11, (4 + n)).Value = "SL" Or Cells(11, (4 + n)).Value = "F" Or Cells(11, (4 + n)).Value = "V" Then
                 Cells(7, (4 + n)) = 1
             Else
                 Cells(7, (4 + n)) = 0
@@ -9112,7 +9905,7 @@ Sub FitEquations()
         Else
             If Cells(11, (4 + n)).Value = "G" Or Cells(11, (4 + n)).Value = "TG" Or Cells(11, (4 + n)).Value = "EG" Or Cells(11, (4 + n)).Value = "LN" Then
                 Cells(7, (4 + n)) = 0
-            ElseIf Cells(11, (4 + n)).Value = "L" Or mid$(Cells(11, (4 + n)).Value, 1, 2) = "DS" Or Cells(11, (4 + n)).Value = "SL" Or Cells(11, (4 + n)).Value = "F" Then
+            ElseIf Cells(11, (4 + n)).Value = "L" Or mid$(Cells(11, (4 + n)).Value, 1, 2) = "DS" Or Cells(11, (4 + n)).Value = "SL" Or Cells(11, (4 + n)).Value = "F" Or Cells(11, (4 + n)).Value = "V" Then
                 Cells(7, (4 + n)) = 1
             ElseIf Cells(7, (4 + n)) < 0 Or Cells(7, (4 + n)) > 1 Then
                 Cells(7, (4 + n)) = 0
@@ -9132,15 +9925,19 @@ Sub FitEquations()
                 Cells(16, 101).Value = Cells(16, 101).Value + 4
             ElseIf Cells(11, (4 + n)).Value = "LN" Then 'LognormalModel (modified)
                 If Not 0 < Cells(8, (4 + n)).Value < 3 Or IsNumeric(Cells(8, (4 + n)).Value) = False Then Cells(8, (4 + n)).Value = 1
+                ' v9.07: block read + one Range formula write (see SL below)
+                Call FitEq_ReadX(xvFE, xcFE, n)
+                ReDim fAFE(1 To numData, 1 To 1)
                 For k = 1 To numData
-                    If Cells((startR - 1 + k), 1).Value <= Cells(2, (4 + n)).Value Then
+                    If xvFE(k, 1) <= xcFE Then
                         'Cells(startR - 1 + k, (4 + n)).FormulaR1C1 = "=(R6C/(RC[" & (-3 - n) & "]*R4C*sqrt(2*3.14))) * EXP(-(Log(0.01)^2)/(2*R4C^2))"
-                        Cells(startR - 1 + k, (4 + n)).FormulaR1C1 = "=(R6C/(R4C*sqrt(2*3.14))) * EXP(-(Log(0.01)^2)/(2*R4C^2))"
+                        fAFE(k, 1) = "=(R6C/(R4C*sqrt(2*3.14))) * EXP(-(Log(0.01)^2)/(2*R4C^2))"
                     Else
                         'Cells(startR - 1 + k, (4 + n)).FormulaR1C1 = "=(R6C/(RC[" & (-3 - n) & "]*R4C*sqrt(2*3.14))) * EXP(-(Log(RC[" & (-3 - n) & "]-R2C)^2)/(2*R4C^2))"
-                        Cells(startR - 1 + k, (4 + n)).FormulaR1C1 = "=(R6C/(R4C*sqrt(2*3.14))) * EXP(-(Log(RC[" & (-3 - n) & "]-R2C)^2)/(2*R4C^2))"
+                        fAFE(k, 1) = "=(R6C/(R4C*sqrt(2*3.14))) * EXP(-(Log(RC[" & (-3 - n) & "]-R2C)^2)/(2*R4C^2))"
                     End If
                 Next
+                Range(Cells(startR, (4 + n)), Cells(startR - 1 + numData, (4 + n))).FormulaR1C1 = fAFE
                 'Range(Cells(startR, (4 + n)), Cells(endR, (4 + n))).FillDown
                 Cells(16, 101).Value = Cells(16, 101).Value + 4
             Else 'GaussianModel
@@ -9152,13 +9949,19 @@ Sub FitEquations()
         ElseIf Cells(7, (4 + n)) = 1 Then
             If Cells(11, (4 + n)).Value = "SL" Then 'SplitLorentzianModel
                 Cells(5, (4 + n)).Value = Cells(4, (4 + n)).Value
+                ' v9.07: one block read of the energies + one Range formula write
+                ' instead of a cell read and a cell write per point (same formula
+                ' text per row, same rows startR .. startR+numData-1 as before).
+                Call FitEq_ReadX(xvFE, xcFE, n)
+                ReDim fAFE(1 To numData, 1 To 1)
                 For k = 1 To numData
-                    If Cells((startR - 1 + k), 1).Value <= Cells(2, (4 + n)).Value Then
-                        Cells((startR - 1 + k), (4 + n)).FormulaR1C1 = "= (2*R6C/(R4C+R5C)) * (R4C/2)^2/((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)"
+                    If xvFE(k, 1) <= xcFE Then
+                        fAFE(k, 1) = "= (2*R6C/(R4C+R5C)) * (R4C/2)^2/((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)"
                     Else
-                        Cells((startR - 1 + k), (4 + n)).FormulaR1C1 = "= (2*R6C/(R4C+R5C)) * (R5C/2)^2/((RC[" & (-3 - n) & "]-R2C)^2 + (R5C/2)^2)"
+                        fAFE(k, 1) = "= (2*R6C/(R4C+R5C)) * (R5C/2)^2/((RC[" & (-3 - n) & "]-R2C)^2 + (R5C/2)^2)"
                     End If
                 Next
+                Range(Cells(startR, (4 + n)), Cells(startR - 1 + numData, (4 + n))).FormulaR1C1 = fAFE
                 
                 Cells(16, 101).Value = Cells(16, 101).Value + 4
             ElseIf Cells(11, (4 + n)).Value = "F" Then  'BreitWignerModel
@@ -9167,13 +9970,37 @@ Sub FitEquations()
                 Cells(16, 101).Value = Cells(16, 101).Value + 4
             ElseIf Cells(11, (4 + n)).Value = "DSL" Then    'DoniachModel with Lorenzian (modified)
                 If Not 0 < Cells(8, (4 + n)).Value < 3 Or IsNumeric(Cells(8, (4 + n)).Value) = False Then Cells(8, (4 + n)).Value = 1
+                ' v9.07: block read + one Range formula write (see SL above)
+                Call FitEq_ReadX(xvFE, xcFE, n)
+                ReDim fAFE(1 To numData, 1 To 1)
                 For k = 1 To numData
-                    If Cells((startR - 1 + k), 1).Value <= Cells(2, (4 + n)).Value Then
-                        Cells((startR - 1 + k), (4 + n)).FormulaR1C1 = "= (R6C * R4C/(3.14*2))/((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)"
+                    If xvFE(k, 1) <= xcFE Then
+                        fAFE(k, 1) = "= (R6C * R4C/(3.14*2))/((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)"
                     Else            ' R8C used as an asymmetric parameter, R9C is second normalizing factor to connect to the other half.
-                        Cells((startR - 1 + k), (4 + n)).FormulaR1C1 = "= (R6C * R4C/(3.14*2)) * Exp(Gammaln(1 - R8C)) * Cos((3.14 * R8C/2)+(1-R8C) * atan((RC[" & (-3 - n) & "]-R2C)/R4C)) / (((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)^((1-R8C)/2))"
+                        fAFE(k, 1) = "= (R6C * R4C/(3.14*2)) * Exp(Gammaln(1 - R8C)) * Cos((3.14 * R8C/2)+(1-R8C) * atan((RC[" & (-3 - n) & "]-R2C)/R4C)) / (((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)^((1-R8C)/2))"
                     End If
                 Next
+                Range(Cells(startR, (4 + n)), Cells(startR - 1 + numData, (4 + n))).FormulaR1C1 = fAFE
+                Cells(16, 101).Value = Cells(16, 101).Value + 4
+            ElseIf Cells(11, (4 + n)).Value = "V" Then  'VoigtModel (v9.07)
+                ' Thompson-Cox-Hastings pseudo-Voigt (J. Appl. Cryst. 20, 79 (1987)):
+                ' FWHM1 (R4C) = Gaussian FWHM, FWHM2 (R5C) = Lorentzian FWHM,
+                ' amplitude (R6C) = peak area, as for the GL model. The total FWHM f
+                ' and the Lorentzian fraction eta follow from the two widths, so the
+                ' shape parameter (row 7) is not used (fixed to 1 by FitCurve).
+                ' Exact constants (PI(), LN(2)) are used for this new model only.
+                If IsNumeric(Cells(5, (4 + n)).Value) = False Or IsEmpty(Cells(5, (4 + n)).Value) Then
+                    Cells(5, (4 + n)).Value = Cells(4, (4 + n)).Value / 2
+                ElseIf Cells(5, (4 + n)).Value <= 0 Then
+                    Cells(5, (4 + n)).Value = Cells(4, (4 + n)).Value / 2
+                End If
+                vgF = "(R4C^5 + 2.69269*R4C^4*R5C + 2.42843*R4C^3*R5C^2 + 4.47163*R4C^2*R5C^3 + 0.07842*R4C*R5C^4 + R5C^5)^0.2"  ' total FWHM f
+                vgE = "(R5C/" & vgF & ")"                                                                        ' fL / f
+                vgEta = "(1.36603*" & vgE & " - 0.47719*" & vgE & "^2 + 0.11116*" & vgE & "^3)"                   ' Lorentzian fraction
+                vgX = "(RC[" & (-3 - n) & "]-R2C)"                                                             ' x - BE
+                Cells(startR, (4 + n)).FormulaR1C1 = "=R6C * (" & vgEta & " * (" & vgF & "/(2*PI())) / (" & vgX & "^2 + (" & vgF & "/2)^2)" & _
+                    " + (1 - " & vgEta & ") * (2*SQRT(LN(2)/PI())/" & vgF & ") * EXP(-4*LN(2)*(" & vgX & "/" & vgF & ")^2))"
+                Range(Cells(startR, (4 + n)), Cells(endR, (4 + n))).FillDown
                 Cells(16, 101).Value = Cells(16, 101).Value + 4
             Else 'LorentzianModel
                 Cells(startR, (4 + n)).FormulaR1C1 = "= (R6C * R4C/(3.14*2))/((RC[" & (-3 - n) & "]-R2C)^2 + (R4C/2)^2)"
@@ -9279,7 +10106,7 @@ Sub FitEquations()
         Cells(1, (4 + n)).Font.ColorIndex = 2
     Next
     
-    If ActiveSheet.ChartObjects.Count = 1 Then Exit Sub
+    If ActiveSheet.ChartObjects.Count = 1 Then Call RestoreAppState: Exit Sub
     
     ActiveSheet.ChartObjects(2).Activate
     k = ActiveChart.SeriesCollection.Count
@@ -9409,7 +10236,7 @@ End Sub
 Sub scalecheck()
     Dim dataIntGraph As Range, dataDeGraph As Range, jc As Integer
     ' dataKeGraph is energy column
-    If testMacro = "escapefit" Then Exit Sub
+    If testMacro = "escapefit" Then Call RestoreAppState: Exit Sub
     Set dataDeGraph = dataKeGraph.Offset(, 1)
     
     If StrComp(mid$(ActiveSheet.Name, 1, 4), "Fit_", 1) = 0 Then
@@ -9822,12 +10649,12 @@ Sub GetNormalize()
         
         sheetGraph.Activate
         
-        If Len(strErr) > 0 Then Exit Sub
+        If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         
     ElseIf strNorm = "lcmb" And ncomp >= 2 Then
         n = ncomp   ' means data to be generated on second set of data column
         k = 1   ' means data to be normalized on first set of data column
-        Debug.Print "lcmb process", n, ncomp
+        'Debug.Print "lcmb process", n, ncomp     ' v9.07: dev trace off (Immediate-window buffer)
         
         If LCase(Cells(10, 1).Value) = "pe" Then
             jc = 1
@@ -9942,7 +10769,7 @@ Sub GetNormalize()
                         pstart = j + 1
                         Exit For
                     ElseIf j = iCol - 1 Then
-                        End
+                        Call RestoreAppState: Exit Sub
                     End If
                 Next
             Else
@@ -9951,7 +10778,7 @@ Sub GetNormalize()
                         pstart = j + 1
                         Exit For
                     ElseIf j = iCol - 1 Then
-                        End
+                        Call RestoreAppState: Exit Sub
                     End If
                 Next
             End If
@@ -9988,7 +10815,7 @@ Sub GetNormalize()
                 SolverAdd CellRef:=Cells(3, 4 + p + (n * 3)), Relation:=2, FormulaText:=Cells(3, 4 + p + (n * 3))
             End If
         Next
-        SolverSolve UserFinish:=True, ShowRef:="HideWindow"     ' mac version use this
+        SolverSolve UserFinish:=True
         SolverFinish KeepFinal:=1
 
         If LCase(Cells(10, 1).Value) = "pe" Then
@@ -10049,12 +10876,39 @@ Sub GetNormalize()
         
         sheetGraph.Activate
         
-        If Len(strErr) > 0 Then Exit Sub
+        If Len(strErr) > 0 Then Call RestoreAppState: Exit Sub
         
-    ElseIf (strNorm = "edge" Or strNorm = "extr") And ncomp = 0 Then
-        n = 1   ' means data to be generated on second set of data column
+    ElseIf (strNorm = "edge" Or strNorm = "extr") Then
+        ' "extr"/"edge" only ever reads the base spectrum (hardcoded "(0 * 3)"
+        ' offsets below) - it never depends on any added "comp" spectrum, so it
+        ' has no real reason to require ncomp = 0. That gate read ncomp from
+        ' this Graph sheet's own persisted Cells(45, para+10) (see SheetName-
+        ' Analysis), which is only ever reset to 0 when the whole Graph sheet
+        ' is rebuilt from scratch (PlotCLAM2/descriptHidden1) - never when
+        ' just adding/removing "comp" data from the sheet itself. So once a
+        ' sheet had ever had a single comparison added, ncomp stayed >0
+        ' forever, and this whole branch (and the "extr"/"edge" request) was
+        ' silently skipped - no error, nothing - every time after that.
+        ' Fix: write into the next free comparison-column slot instead of a
+        ' fixed position - BUT this branch's own "Pre edge"/"Post edge"
+        ' parameter table (further below) is written one slot *before* its
+        ' output curve: the table uses columns (1+n*3)-(3+n*3) while the
+        ' curve data uses (4+n*3)-(6+n*3), i.e. the table for slot n reuses
+        ' the column range of comparison-data slot (n-1). So "n = ncomp"
+        ' (which is 0 on the ordinary case of no "comp" added yet) would put
+        ' that parameter table at columns A:C - directly on top of this
+        ' Graph sheet's own base-spectrum metadata block (Gnum at B1, PE at
+        ' B2, WF at B3, etc., written by descriptGraph) - corrupting the
+        ' sheet instead of merely being silently skipped. "n = ncomp + 1"
+        ' reproduces the original hardcoded n=1 exactly when ncomp=0 (matching
+        ' the known-good legacy behavior), and for ncomp>=1 it lands the
+        ' parameter table on slot ncomp (the first free comparison slot,
+        ' unused since existing comps occupy only slots 0..ncomp-1) and the
+        ' curve data one slot further at ncomp+1 - so it still never
+        ' overwrites a real "comp" spectrum.
+        n = ncomp + 1   ' next free comparison-column slot, reserving room before it for this branch's own parameter table
         k = 1   ' means data to be normalized on first set of data column
-        Debug.Print "edge process"
+        'Debug.Print "edge process"     ' v9.07: dev trace off (Immediate-window buffer)
         off = Cells(9, (5 + (n * 3)))
         multi = Cells(9, (6 + (n * 3)))
         If multi = 0 Then
@@ -10107,14 +10961,22 @@ Sub GetNormalize()
             
 '        If StrComp(mid$(LCase(Cells(10, 1).Value), 1, 2), "pe", 1) = 0 Then
             If iniRow1 = endRow1 Then
-                End
-            Else
+                ' Fallback (was: MsgBox "no range found" + Exit Sub): the computed
+                ' pre-edge range collapsed to a single point. Widen it slightly so
+                ' the boundary search below can still find a usable (if narrow) sub-range,
+                ' instead of aborting edge/extr outright. Detection above is unchanged.
+                endRow1 = iniRow1 + IIf(Abs(stepEk) > 0, Abs(stepEk) * 5, 0.5)
+            End If
+            If True Then
                 For j = 0 To numData - 1
                     If iniRow1 <= Cells(12 + numData + 8 + j, 2).Offset(0, -1) And IsEmpty(Cells(11 + j, 3).Offset(0, -1)) = False Then
                         pstart = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pstart = numData
                     End If
                 Next
                 
@@ -10123,15 +10985,22 @@ Sub GetNormalize()
                         pend = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pend = numData
                     End If
                 Next
                 
                 'Debug.Print iniRow1, endRow1, p, q
                 
                 If pstart = pend Then
-                    End
-                ElseIf pstart >= 1 And pend > pstart Then
+                    ' Fallback (was: MsgBox "no range found" + Exit Sub): the two boundary
+                    ' searches above landed on the same data point (zero-width sub-range).
+                    ' Nudge to a minimal 2-point range instead of aborting edge/extr.
+                    If pstart > 1 Then pstart = pstart - 1 Else pend = pend + 1
+                End If
+                If pstart >= 1 And pend > pstart Then
                     x0 = Cells(11 + pstart - 1, 2).Offset(0, -1)
                     x1 = Cells(11 + pend - 1, 2).Offset(0, -1)
                     y0 = Cells(11 + pstart - 1, 3).Offset(0, -1)
@@ -10143,14 +11012,22 @@ Sub GetNormalize()
             End If
             
             If iniRow2 = endRow2 Then
-                End
-            Else
+                ' Fallback (was: MsgBox "no range found" + Exit Sub): the computed
+                ' post-edge range collapsed to a single point. Widen it slightly so
+                ' the boundary search below can still find a usable (if narrow) sub-range,
+                ' instead of aborting edge/extr outright. Detection above is unchanged.
+                endRow2 = iniRow2 + IIf(Abs(stepEk) > 0, Abs(stepEk) * 5, 0.5)
+            End If
+            If True Then
                 For j = 0 To numData - 1
                     If iniRow2 >= Cells(11 + (numData * 2) + 8 - j, 2).Offset(0, -1) And IsEmpty(Cells(11 + j, 3).Offset(0, -1)) = False Then
                         pend = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pend = numData
                     End If
                 Next
                 
@@ -10159,13 +11036,20 @@ Sub GetNormalize()
                         pstart = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pstart = numData
                     End If
                 Next
             
                 If pstart = pend Then
-                    End
-                ElseIf pstart >= 1 And pend > pstart Then
+                    ' Fallback (was: MsgBox "no range found" + Exit Sub): the two boundary
+                    ' searches above landed on the same data point (zero-width sub-range).
+                    ' Nudge to a minimal 2-point range instead of aborting edge/extr.
+                    If pstart > 1 Then pstart = pstart - 1 Else pend = pend + 1
+                End If
+                If pstart >= 1 And pend > pstart Then
                     x0 = Cells(10 + numData - pstart, 2).Offset(0, -1)
                     x1 = Cells(10 + numData - pend, 2).Offset(0, -1)
                     y0 = Cells(10 + numData - pstart, 3).Offset(0, -1)
@@ -10176,7 +11060,7 @@ Sub GetNormalize()
                 End If
             End If
             
-            Debug.Print "Post", x0, x1, y0, y1, iniRow2, endRow2, pstart, pend
+            'Debug.Print "Post", x0, x1, y0, y1, iniRow2, endRow2, pstart, pend     ' v9.07: dev trace off (Immediate-window buffer)
         Else
             If IsEmpty(Cells(2, 5)) Or IsEmpty(Cells(3, 5)) Or IsEmpty(Cells(2, 6)) Or IsEmpty(Cells(3, 6)) Then
                 If StrComp(mid$(Cells(5, 1).Value, 7, 2), "BE", 1) = 0 Then
@@ -10213,7 +11097,23 @@ Sub GetNormalize()
                                 If Cells(10 + p, 3).Value > (chkMax - chkMin) / 10 + chkMin Then
                                     iniRow2 = Cells(10 + p, 2).Value
                                     'endRow2 = Cells(10 + p + 15, 2).Value
-                                    endRow2 = iniRow2 - 0.1
+                                    ' Was a fixed "- 0.1" - for typical XPS/UPS step sizes
+                                    ' (0.1 eV or coarser) that put endRow2 within the SAME data
+                                    ' step as iniRow2. The pstart/pend lookup below finds the
+                                    ' first data row crossing each of iniRow2/endRow2, so with
+                                    ' both landing in one step they resolved to the same row
+                                    ' (pstart = pend), hitting "If pstart = pend Then End" a few
+                                    ' lines down - a bare `End`, which kills the whole macro
+                                    ' silently (no error, no message). This is why "extr" run on
+                                    ' a fresh Graph sheet (whenever this cutoff-detection branch
+                                    ' actually finds a cutoff feature) appeared to just do
+                                    ' nothing, while running "edge" first "fixed" it - edge uses
+                                    ' a different range formula that never hits this branch, and
+                                    ' once it fills Cells(2,5)/(3,5)/(2,6)/(3,6) a later "extr"
+                                    ' just reuses edge's already-good range instead of
+                                    ' recomputing this one. Subtracting a full data step instead
+                                    ' guarantees endRow2 lands on a different row than iniRow2.
+                                    endRow2 = iniRow2 - Abs(stepEk)
                                     iniRow1 = iniRow2 + 1.5
                                     endRow1 = iniRow2 + 0.5
                                     Exit For
@@ -10267,17 +11167,25 @@ Sub GetNormalize()
                 Cells(2, 6).Value = iniRow2
                 Cells(3, 6).Value = endRow2
             End If
-            
-            Debug.Print iniRow1, endRow1, iniRow2, endRow2, "sadf"
+
+            'Debug.Print iniRow1, endRow1, iniRow2, endRow2, "sadf"     ' v9.07: dev trace off (Immediate-window buffer)
             If iniRow1 = endRow1 Then
-                End
-            Else
+                ' Fallback (was: MsgBox "no range found" + Exit Sub): the computed
+                ' pre-edge range collapsed to a single point. Widen it slightly so
+                ' the boundary search below can still find a usable (if narrow) sub-range,
+                ' instead of aborting edge/extr outright. Detection above is unchanged.
+                endRow1 = iniRow1 + IIf(Abs(stepEk) > 0, Abs(stepEk) * 5, 0.5)
+            End If
+            If True Then
                 For j = 0 To numData - 1
                     If iniRow1 <= Cells(11 + (numData * 2) + 8 - j, 2).Value And IsEmpty(Cells(11 + j, 3).Value) = False Then
                         pstart = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pstart = numData
                     End If
                 Next
                 
@@ -10286,15 +11194,22 @@ Sub GetNormalize()
                         pend = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pend = numData
                     End If
                 Next
                 
-                Debug.Print iniRow2, endRow2, pstart, pend
+                'Debug.Print iniRow2, endRow2, pstart, pend     ' v9.07: dev trace off (Immediate-window buffer)
                 
                 If pstart = pend Then
-                    End
-                ElseIf pstart >= 1 Then
+                    ' Fallback (was: MsgBox "no range found" + Exit Sub): the two boundary
+                    ' searches above landed on the same data point (zero-width sub-range).
+                    ' Nudge to a minimal 2-point range instead of aborting edge/extr.
+                    If pstart > 1 Then pstart = pstart - 1 Else pend = pend + 1
+                End If
+                If pstart >= 1 Then
                     x0 = Cells(11 + numData - pstart, 2)
                     x1 = Cells(11 + numData - pend, 2)
                     y0 = Cells(11 + numData - pstart, 3)
@@ -10306,14 +11221,22 @@ Sub GetNormalize()
             End If
             
             If iniRow2 = endRow2 Then
-                End
-            Else
+                ' Fallback (was: MsgBox "no range found" + Exit Sub): the computed
+                ' post-edge range collapsed to a single point. Widen it slightly so
+                ' the boundary search below can still find a usable (if narrow) sub-range,
+                ' instead of aborting edge/extr outright. Detection above is unchanged.
+                endRow2 = iniRow2 + IIf(Abs(stepEk) > 0, Abs(stepEk) * 5, 0.5)
+            End If
+            If True Then
                 For j = 0 To numData - 1
                     If iniRow2 >= Cells(12 + numData + 8 + j, 2).Value And IsEmpty(Cells(11 + j, 3).Value) = False Then
                         pend = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pend = numData
                     End If
                 Next
                 
@@ -10322,13 +11245,20 @@ Sub GetNormalize()
                         pstart = j + 1
                         Exit For
                     ElseIf j = numData - 1 Then
-                        Exit Sub
+                        ' Fallback (was: MsgBox "no range found" + Exit Sub): no data point
+                        ' crossed the computed threshold across the whole scan. Clamp to the
+                        ' last point scanned instead of aborting edge/extr.
+                        pstart = numData
                     End If
                 Next
                 
                 If pstart = pend Then
-                    End
-                ElseIf pstart >= 1 Then
+                    ' Fallback (was: MsgBox "no range found" + Exit Sub): the two boundary
+                    ' searches above landed on the same data point (zero-width sub-range).
+                    ' Nudge to a minimal 2-point range instead of aborting edge/extr.
+                    If pstart > 1 Then pstart = pstart - 1 Else pend = pend + 1
+                End If
+                If pstart >= 1 Then
                     x0 = Cells(10 + pstart, 2)
                     x1 = Cells(10 + pend, 2)
                     y0 = Cells(10 + pstart, 3)
@@ -10759,13 +11689,72 @@ Sub descriptGConv()
     Next k
 End Sub
 
+Function DebugAll_OpenTarget(ByVal fullPath As String, ByVal wbName As String) As Boolean
+' v9.07: opens one debugAll target and returns False if it cannot be opened
+' (a corrupted or unreadable workbook), so debugAll can skip it and list it in
+' its end-of-batch message instead of stopping on a runtime error part-way.
+' Kept in its own Function so this error trap cannot disturb debugAll's own
+' On Error state. Alerts are off during the open so Excel does not stop the
+' batch with its "found a problem with some content / repair?" prompt.
+    Dim nBefore As Long, alertsBefore As Boolean
+    nBefore = Workbooks.Count
+    alertsBefore = Application.DisplayAlerts
+    Application.DisplayAlerts = False
+    On Error Resume Next
+    Workbooks.Open fullPath
+    On Error GoTo 0
+    If WorkbookOpen(wbName) Then
+        ' A workbook saved with a hidden window (as older "comp" runs left
+        ' them) opens hidden and cannot become ActiveWorkbook - show it first.
+        Dim w As Window
+        Dim wasHidden As Boolean, suBefore As Boolean
+        For Each w In Workbooks(wbName).Windows
+            If Not w.Visible Then wasHidden = True
+            w.Visible = True
+        Next w
+        If wasHidden Then
+            ' Repair it on disk now: save with the screen updating, because the
+            ' visible state is not reliably stored by a save made while
+            ' debugAll's batch lock has ScreenUpdating off.
+            suBefore = Application.ScreenUpdating
+            Application.ScreenUpdating = True
+            On Error Resume Next
+            Workbooks(wbName).Save
+            On Error GoTo 0
+            Application.ScreenUpdating = suBefore
+        End If
+        Workbooks(wbName).Activate
+        DebugAll_OpenTarget = True
+    ElseIf Workbooks.Count > nBefore Then
+        ' Excel opened something other than the target (e.g. a repaired copy
+        ' under a different name) - close it unsaved, the target is skipped.
+        Workbooks(Workbooks.Count).Close SaveChanges:=False
+    End If
+    Application.DisplayAlerts = alertsBefore
+End Function
+
 Sub debugAll()      ' multiple file analysis in sequence
     Dim be4all() As Variant, am4all() As Variant, fw4all() As Variant, wbX As String, shgX As Worksheet, shfX As Worksheet, strSheetDataNameX As String, numpeakX As Integer, numDataO As Integer, numDataV As Integer
     Dim Target As Variant, C1 As Variant, C2 As Variant, OpenFileName As Variant, debugMode As String, seriesnum As Integer, SourceRangeColor1 As Long, rng As Range, strNorm As String, showError As String
     Dim debugcp As Integer, shf As Worksheet, strTest As String, ElemXbef As String, ElemT As String, AElist As String, AElist1 As String, AElist2 As String
     Dim strElem() As String, AESlist As String
     
-    If Application.OperatingSystem Like "*Mac*" Then backSlash = "/"
+    ' Was Mac-only ("Then backSlash = ""/"""), leaving backSlash at its
+    ' uninitialized "" on Windows whenever debugAll is the first macro run in
+    ' the session (the normal way to kick off a batch) - or whenever a prior
+    ' bare `End` statement elsewhere in this codebase has reset all module
+    ' variables since CLAM2 last set it. With backSlash = "", the very first
+    ' file in the loop hits InStrRev(target, backSlash) below, which returns
+    ' Len(target)+1 for an empty search string, driving Mid$'s length
+    ' argument negative - an immediate runtime error, before any per-file
+    ' logic runs. That crashes batch processing identically for every file
+    ' format, on the very first file, which is why the whole batch appeared
+    ' to never start regardless of what files were selected.
+    If Application.OperatingSystem Like "*Mac*" Then
+        backSlash = "/"
+    Else
+        backSlash = "\"
+    End If
     AElist1 = "H,He,Li,Be,B,C,N,O,F,Ne,Na,Mg,Al,Si,P,S,Cl,Ar,K,Ca,Sc,Ti,V,Cr,Mn,Fe,Co,Ni,Cu,Zn,Ga,Ge,As,Se,Br,Kr,Rb,Sr,Y,Zr,Nb,Mo,Tc,Ru,Rh,Pd,Ag,Cd,In,Sn,Sb,Te,I,Xe,Cs,Ba,La"
     AElist2 = "Ce,Pr,Nd,Pm,Sm,Eu,Gd,Tb,Dy,Ho,Er,Tm,Yb,Lu,Hf,Ta,W,Re,Os,Ir,Pt,Au,Hg,Tl,Pb,Bi,Po,At,Rn,Fr,Ra,Ac,Th,Pa,U,Np,Pu,Am,Cm"
     AElist = AElist1 & "," & AElist2
@@ -10802,7 +11791,20 @@ Sub debugAll()      ' multiple file analysis in sequence
     If modex <= -2 Or modex = 5 Then
         If backSlash = "/" Then
             OpenFileName = Select_File_Or_Files_Mac("xlsx")
+            ' Restored (see the matching comment on the "spevgdtxt" picker
+            ' below in this same Sub for the full explanation): a prior
+            ' session stopped calling grantFileAccess on the raw selection,
+            ' reasoning the AppleScript picker's own "choose file" already
+            ' grants Excel's Workbooks.Open sufficient sandbox access. It does
+            ' not - "choose file" only returns a path string, it never creates
+            ' the sandbox-scoped bookmark Workbooks.Open actually relies on -
+            ' so every selected file silently failed to open with no dialog
+            ' and no error. Unconditional grantFileAccess(OpenFileName) here
+            ' matches v853, the last confirmed-working baseline.
             grantFileAccess (OpenFileName)
+            Dim grantTargets As Variant
+            grantTargets = GetGrantTargets(OpenFileName)
+            If IsArray(grantTargets) Then grantFileAccess (grantTargets)
         Else
             If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
                 ChDrive mid$(ActiveWorkbook.Path, 1, 1)
@@ -10812,8 +11814,35 @@ Sub debugAll()      ' multiple file analysis in sequence
         End If
     Else
         If backSlash = "/" Then
-            OpenFileName = Select_File_Or_Files_Mac("csv")
+            OpenFileName = Select_File_Or_Files_Mac("spevgdtxt")
+            ' A prior session stopped calling grantFileAccess on the raw
+            ' OpenFileName selection here, reasoning that Select_File_Or_Files_Mac's
+            ' own AppleScript "choose file" picker already grants this session
+            ' transient access sufficient for Workbooks.Open, so a second call
+            ' was pure redundancy - and that the "additional selection
+            ' dialogue" users kept hitting right after choosing files was just
+            ' that redundant repeat. That reasoning was wrong: AppleScript's
+            ' "choose file" panel only returns a path string - it does not
+            ' itself create a sandbox-scoped bookmark Excel's own
+            ' Workbooks.Open can rely on. Without this call, every selected
+            ' .txt/.csv/.xlsx file failed to open with no dialog and no error
+            ' (Workbooks.Open simply couldn't read it), which is why v853 -
+            ' the last confirmed-working baseline for debugAll batches of
+            ' csv/xlsx/txt - calls grantFileAccess(OpenFileName)
+            ' unconditionally right here, on every run, before opening
+            ' anything. Restored that exactly. The second dialog this
+            ' reintroduces is that same necessary sandbox grant, not a
+            ' redundant repeat of the picker.
             grantFileAccess (OpenFileName)
+            ' .spe/.vgd/.vms/.iso ALSO get a supplementary grant on their
+            ' parent folder (GetGrantTargets/GetUniqueParentFolders), since
+            ' their own file-reading code uses low-level VBA
+            ' `Open ... For Binary`/`Open ... For Input` outside Excel's
+            ' normal document-opening entitlements, and macOS's Grant Access
+            ' panel may not let those unregistered file types be selected
+            ' directly by their own exact path.
+            grantTargets = GetGrantTargets(OpenFileName)
+            If IsArray(grantTargets) Then grantFileAccess (grantTargets)
         Else
             If modex <= -1 Then
                  If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
@@ -10821,15 +11850,71 @@ Sub debugAll()      ' multiple file analysis in sequence
                     ChDir ActiveWorkbook.Path
                 End If
             End If
-            OpenFileName = Application.GetOpenFilename(FileFilter:="Text Files (*.txt), *.txt,MultiPak Files (*.csv), *.csv", Title:="Please select a file", MultiSelect:=True)
+            ' .vms/.iso are MultiPak's native VAMAS export extensions - the
+            ' content is identical to a plain VAMAS .txt file (TargetData-
+            ' Analysis's own "For j = 1 To 5 ... VAMAS" content check already
+            ' dispatches any such file to LoadVAMAS regardless of extension),
+            ' so no new parsing Sub is needed, only picker support.
+            ' Was missing ".xlsx" entirely, and listed every extension as its
+            ' own SEPARATE filter-dropdown entry with no combined entry - on
+            ' Windows, Explorer's Open dialog only shows files matching
+            ' whichever ONE entry is currently selected in that dropdown
+            ' (defaulting to the first, "Text Files"), so selecting mixed
+            ' formats (e.g. .txt together with .csv or .xlsx) in one pass
+            ' required manually switching the dropdown for each type in turn -
+            ' easy to mistake for "the dialogue popped up again". Leading
+            ' "All Supported Files" entry (selected by default) shows every
+            ' recognized extension at once; the per-type entries remain
+            ' after it for a narrower view if wanted.
+            ' v9.07: Excel string arguments are limited to 255 characters - the
+            ' previous 366-character filter made GetOpenFilename return False
+            ' without ever showing the dialog. Keep this string under 255.
+            OpenFileName = Application.GetOpenFilename(FileFilter:="All Supported, *.txt;*.xlsx;*.csv;*.spe;*.vgd;*.vms;*.iso;*.xy, Text (*.txt), *.txt, Excel (*.xlsx), *.xlsx, CSV (*.csv), *.csv, SPE/VGD (*.spe;*.vgd), *.spe;*.vgd, VAMAS (*.vms;*.iso), *.vms;*.iso, XY (*.xy), *.xy", Title:="Please select a file", MultiSelect:=True)
         End If
     End If
-    
+
+    ' Application.GetOpenFilename with MultiSelect:=True is documented to
+    ' return an array of paths - but on some Excel builds/locales, when the
+    ' user selects exactly ONE file, it returns a plain String instead of a
+    ' 1-element array (a long-known VBA quirk, distinct from the Mac picker
+    ' issue fixed separately in Select_File_Or_Files_Mac). Without this
+    ' normalization, IsArray(OpenFileName) is False in that single-file case,
+    ' so debugAll silently exits right here - before opening any file, before
+    ' any dialog, before CLAM2 ever runs - even though the picker appeared and
+    ' a file was chosen. This is why the whole batch looked like "nothing
+    ' happens" on Windows specifically when only one file was picked.
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+
     If IsArray(OpenFileName) Then
+        ' IsArray can be True for a genuinely EMPTY array (UBound < 0) - this
+        ' happens on Mac when Select_File_Or_Files_Mac's AppleScript "choose
+        ' file ... with multiple selections allowed" returns a result that
+        ' doesn't survive the repeat-loop/Split round trip as a populated
+        ' list (e.g. a single selection that AppleScript hands back in a
+        ' shape the repeat loop silently produces zero entries for). In that
+        ' case "For Each target In OpenFileName" below has ZERO files to
+        ' iterate over, so nothing happens afterward - indistinguishable from
+        ' every other kind of silent stop in this codebase without this
+        ' explicit check (matching the fix applied in LoadCLAMv901_adv.vb).
+        If UBound(OpenFileName) < 0 Then
+            MsgBox "debugAll stopped: the file picker reported success but handed back an EMPTY file list (0 files)." & vbCrLf & "Try selecting the file(s) again; if this keeps happening, it points to Select_File_Or_Files_Mac's AppleScript picker on this Mac/Excel build.", vbExclamation, "debugAll: empty file list"
+            Call RestoreAppState: Exit Sub
+        End If
     Else
-        Exit Sub
+        ' Application.GetOpenFilename (Windows) and Select_File_Or_Files_Mac
+        ' both return Boolean False here when the user cancels the file-open
+        ' dialog, OR when they picked a file whose extension doesn't match
+        ' the filter for the chosen mode (e.g. an already-formatted .xlsx
+        ' test file while mode "1" only offers *.txt/*.xls/*.csv, so the
+        ' file simply can't be selected there). Previously this exited the
+        ' whole batch silently - no error, no message - immediately after
+        ' the "Choose the code by digit" and "Input atomic elements" prompts
+        ' had already been answered, making it indistinguishable from
+        ' debugAll hanging or a deeper bug.
+        MsgBox "debugAll stopped: no file(s) were selected." & vbCrLf & "Either the file-open dialog was cancelled, or no file matched the type expected for this mode (mode 1 only shows .txt/.xls/.csv)." & vbCrLf & "No files were processed.", vbExclamation, "debugAll: no files selected"
+        Call RestoreAppState: Exit Sub
     End If
-    
+
     If modex <= -1 Then
         wb = ActiveWorkbook.Name
         wbX = wb
@@ -10884,31 +11969,124 @@ Sub debugAll()      ' multiple file analysis in sequence
         ElemXbef = ElemX
         If ElemX <> "False" Then
         Else
+            ' Application.InputBox returns Boolean False on Cancel/Escape, which
+            ' ElemX (declared As String) silently coerces into the literal text
+            ' "False" - so this branch fires whenever the "Input atomic elements"
+            ' box is dismissed with Cancel/Escape instead of OK/Enter. Previously
+            ' this exited the whole batch (Call GetOut: Exit Sub) with zero
+            ' feedback: no error, no message, the picker and element prompts had
+            ' already appeared, then debugAll just stopped - indistinguishable
+            ' from a hang or a deeper bug. This MsgBox makes that exact, easy-to-
+            ' hit dismissal visible instead of silent.
+            MsgBox "debugAll stopped: the ""Input atomic elements"" box was cancelled (Cancel/Escape), not answered with OK." & vbCrLf & "No files were processed. Run debugAll again and click OK (even with the default text) instead of Cancel.", vbExclamation, "debugAll cancelled"
             Call GetOut
-            Exit Sub
+            Call RestoreAppState: Exit Sub
         End If
     End If
-    
+
     idebug = 0
+    ' Locks RestoreAppState (see there) so the per-file GetOut inside the loop
+    ' below can no longer force ScreenUpdating back on between files - that was
+    ' the actual remaining flicker source in batch runs (GetOut always clears
+    ' testMacro right before its final RestoreAppState call, which otherwise
+    ' defeats the "debug" mode check no matter what this loop sets testMacro to).
+    screenLockCount = screenLockCount + 1
     Application.ScreenUpdating = False
     Application.EnableEvents = False
-    
+    ' No Calculation=Manual here (dropped - see SheetNameAnalysis for why):
+    ' Automatic is the known-working baseline for debugAll's whole batch loop.
+
     For Each Target In OpenFileName
         If ActiveWorkbook Is Nothing Then
         Else
             If StrComp(Target, ActiveWorkbook.FullName, 1) = 0 Or StrComp(mid$(Target, 1, Len(Target) - 4), mid$(ActiveWorkbook.FullName, 1, Len(ActiveWorkbook.FullName) - 5), 1) = 0 Then GoTo SkipOpenDebug
         End If
-        
+
         strTest = mid$(Target, InStrRev(Target, backSlash) + 1, Len(Target) - InStrRev(Target, backSlash))
-        
+
+        ' .spe (PHI MultiPak), .vgd (Thermo Avantage), and .vms/.iso (PHI
+        ' MultiPak VAMAS text export) are not Excel-openable formats -
+        ' Workbooks.Open below would fail on them outright, falling back to
+        ' Excel's own native file-open/converter prompt (reported as a
+        ' "text file selection dialogue" appearing right after the file was
+        ' already chosen in this debugAll's own picker) instead of silently
+        ' importing the file. Intercept before that call and hand them to
+        ' their own batch splitters instead, which create, populate, save,
+        ' and close their own workbook(s) directly (SPE_ImportSplit can
+        ' produce several, one per region in the file; VGD_ImportSplit and
+        ' VMS_ImportSplit each produce exactly one - see VGD_ImportSplit's
+        ' own header comment for why it specifically doesn't call CLAM2 the
+        ' way every other path here does: a .vgd snapshot carries no photon
+        ' energy, and KeBL's own energy prompt would otherwise pop up
+        ' unattended once per file in a batch run).
+        If InStrRev(strTest, ".") > 0 Then
+            Select Case LCase$(mid$(strTest, InStrRev(strTest, ".") + 1, Len(strTest) - InStrRev(strTest, ".")))
+                Case "spe"
+                    Call SPE_ImportSplit(CStr(Target))
+                    GoTo SkipOpenDebug
+                Case "vgd"
+                    Call VGD_ImportSplit(CStr(Target))
+                    GoTo SkipOpenDebug
+                Case "vms", "iso"
+                    Call VMS_ImportSplit(CStr(Target))
+                    GoTo SkipOpenDebug
+                Case "xy"       ' v9.07: SPECS SpecsLab Prodigy export
+                    Call XY_ImportSplit(CStr(Target))
+                    GoTo SkipOpenDebug
+            End Select
+        End If
+
         If Not WorkbookOpen(strTest) Then
-            Workbooks.Open Target
+            If Not DebugAll_OpenTarget(CStr(target), strTest) Then
+                showError = showError & strTest & ": corrupted or unreadable - not processed" & vbCrLf
+                GoTo SkipOpenDebug
+            End If
+            ' Deliberately NOT hiding this window the way ExtractionData/
+            ' ElemXPS/MaxIpCked/EachComp hide theirs after their own
+            ' Workbooks.Open: in each of those, the code captures an explicit
+            ' object reference to the just-opened workbook (Set wbTarget =
+            ' ActiveWorkbook, etc.) BEFORE hiding, and uses that reference for
+            ' everything afterward - because hiding a window Excel just
+            ' activated hands ActiveWorkbook/ActiveSheet back to whichever
+            ' workbook was active before (Excel can't leave "the active
+            ' window" pointing at a hidden one). A prior session added the
+            ' same ActiveWindow.Visible = False here too, but this whole rest
+            ' of the per-file loop - every modex branch below, through the
+            ' final Workbooks(ActiveWorkbook.Name).Close - relies entirely on
+            ' bare Cells()/ActiveSheet/ActiveWorkbook.Name still meaning THIS
+            ' target file, with no such explicit reference ever captured.
+            ' Hiding the window here silently reverted Active* back to
+            ' whatever workbook was active before this loop started (normally
+            ' the workbook debugAll itself is running from), so every
+            ' ordinary file (.txt/.csv/.xls/.xlsx, opened via this exact
+            ' Workbooks.Open) got dispatched, analyzed, and closed against the
+            ' WRONG workbook while the real target sat open-and-invisible
+            ' with nothing done to it - matching "select a file, picker
+            ' closes, then nothing happens" exactly. .spe/.vgd/.vms/.iso never
+            ' hit this bug because their own import Subs (SPE_ImportSplit/
+            ' VGD_ImportSplit/VMS_ImportSplit) never call Workbooks.Open or
+            ' hide a window at all. Threading an explicit reference through
+            ' this entire multi-hundred-line dispatch would be a much larger,
+            ' riskier change than the cosmetic window-flash this was trying
+            ' to fix, so this call site is left showing its window, matching
+            ' the last confirmed-working baseline (v853).
         Else
             Workbooks(strTest).Activate
             strLabel = ActiveSheet.Name
         End If
         
         If modex = 1 Then
+            ' Was empty - this Sub's own Windows/Mac pickers both list
+            ' "MultiPak Files (*.csv)" as a selectable, intended format for
+            ' this mode, but nothing here ever flagged a selected .csv for
+            ' TargetDataAnalysis to actually dispatch it (Cells(1,2) starting
+            ' with "phi" is what routes a sheet to ExportPHI). Every .csv
+            ' file opened, got silently converted to .xlsx by the "1st Code
+            ' to run in each Target" CLAM2 call just below, and was never
+            ' actually analyzed or exported - "no reaction" with no error.
+            If LCase$(mid$(strTest, InStrRev(strTest, ".") + 1)) = "csv" Then
+                Cells(1, 2).Value = "phi"
+            End If
         ElseIf modex = 5 Then
             If StrComp(mid$(ActiveSheet.Name, 1, 6), "Graph_", 1) = 0 Then
             Else
@@ -10964,7 +12142,7 @@ Sub debugAll()      ' multiple file analysis in sequence
                 If StrComp(strErrX, "skip", 1) = 0 Then
                     Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
                     'Debug.Print "strErrX"
-                    Exit Sub
+                    Call ReleaseBatchLock: Exit Sub
                 End If
                 'Error handling process end
             End If
@@ -10975,6 +12153,15 @@ Sub debugAll()      ' multiple file analysis in sequence
             
             shf.Activate
             shf.Paste Destination:=shf.Range(Cells(1, 1), Cells(24 + sftfit2, 4 + debugcp))
+
+            ' v9.08: set "# peaks before" (Cells(9,101)) to the host's count, so
+            ' FitEquations keeps the copied peaks instead of overwriting the
+            ' extra ones with copies of the target's last peak (name, BE, shape,
+            ' Form). Also take the host's stored BG type (row 20, cols 101-103)
+            ' so FitRange does not reset the fit and clear the fixed (bold) BG
+            ' parameters copied from the host.
+            shf.Cells(9, 101).Value = debugcp
+            shf.Range(shf.Cells(20, 101), shf.Cells(20, 103)).Value = shfX.Range(shfX.Cells(20, 101), shfX.Cells(20, 103)).Value
             
             If ActiveSheet.ChartObjects.Count > 3 Then
                 For q = ActiveSheet.ChartObjects.Count To 4 Step -1
@@ -10990,7 +12177,7 @@ Sub debugAll()      ' multiple file analysis in sequence
             If StrComp(strErrX, "skip", 1) = 0 Then
                 Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
                 'Debug.Print "strErrX"
-                Exit Sub
+                Call ReleaseBatchLock: Exit Sub
             End If
             ' Error handling process end
             
@@ -11059,7 +12246,7 @@ Sub debugAll()      ' multiple file analysis in sequence
 
             If StrComp(strErrX, "skip", 1) = 0 Then
                 Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
-                Exit Sub
+                Call ReleaseBatchLock: Exit Sub
             End If
             
             If debugMode = "debugGraphn" Then
@@ -11076,7 +12263,7 @@ Sub debugAll()      ' multiple file analysis in sequence
 
                 If StrComp(strErrX, "skip", 1) = 0 Then
                     Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
-                    Exit Sub
+                    Call ReleaseBatchLock: Exit Sub
                 End If
                 
                 shfX.Activate
@@ -11132,8 +12319,35 @@ Sub debugAll()      ' multiple file analysis in sequence
                 
                 If StrComp(strErrX, "skip", 1) = 0 Then
                     Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
-                    Exit Sub
+                    Call ReleaseBatchLock: Exit Sub
                 End If
+            End If
+        ElseIf modex = 1 Then
+            ' Restored to match v853 (the last confirmed-working baseline for
+            ' debugAll batches of csv/xlsx): a raw MultiPak-exported .csv gets
+            ' CLAM2 called a SECOND time here, re-forcing "phi" and running
+            ' the whole SheetNameAnalysis/TargetDataAnalysis pass again. This
+            ' post-call chain never had a modex=1 branch at all after a prior
+            ' session's refactor moved the "phi" flag decision earlier (into
+            ' the pre-call per-file block) and treated the second call as
+            ' redundant - an unverified change to code nobody has run since,
+            ' so it's restored here rather than trusted away. `target` (the
+            ' loop's own full path, never mutated) is used instead of a
+            ' persisted extStr, since this file's per-file block doesn't keep
+            ' one around.
+            If LCase$(mid$(CStr(target), InStrRev(CStr(target), ".") + 1)) = "csv" Then
+                Cells(1, 2).Value = "phi"
+                testMacro = "debug"     ' This is a trigger to run the debugAll code in sequence
+
+                Call CLAM2
+                ' Code until here
+
+                ' Error handling process here
+                If StrComp(strErrX, "skip", 1) = 0 Then
+                    Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
+                    Call ReleaseBatchLock: Exit Sub
+                End If
+                ' Error handling process end
             End If
         ElseIf modex = 5 Then
             sheetAna.Activate
@@ -11158,10 +12372,13 @@ Sub debugAll()      ' multiple file analysis in sequence
 SkipOpenDebug:
         idebug = idebug + 1
     Next Target
-    
+
+    ' Release the lock from the top of this Sub - only now is it correct for
+    ' RestoreAppState to actually turn ScreenUpdating back on again.
+    If screenLockCount > 0 Then screenLockCount = screenLockCount - 1
     Application.ScreenUpdating = True
     Application.EnableEvents = True
-    
+
     If Len(showError) > 0 Then
         MsgBox "Complete " & idebug & " files in batch processes." & vbCrLf & UBound(Split(showError, vbCrLf)) & " error found in the followings;" & vbCrLf & showError, vbInformation
     Else
@@ -11262,6 +12479,2045 @@ End Function
 
 
 
+' ============================================================================
+' Binary/byte-array helpers shared by ImportSPE (PHI MultiPak .spe) and
+' ImportVGD (Thermo Avantage .vgd). Added to let this codebase read those two
+' proprietary binary formats directly, without needing the source programs -
+' MultiPak already has a native "Export VAMAS" (handled by LoadVAMAS above),
+' but Avantage has no equivalent, and .spe's own binary spectral data blocks
+' are undocumented, so both needed independent reverse-engineering (validated
+' against real sample files and, for .spe, against real MultiPak-exported
+' .vms files field-by-field before writing any of this).
+' (T_Bytes4/T_Single4/T_Bytes8/T_Double8 - the UDTs these helpers LSet
+' between - are declared at the top of the module, in the declarations
+' section: VBA requires Type statements to precede every Sub/Function in
+' their module, they cannot be interspersed among procedures like this
+' comment block's neighbors.)
+' ============================================================================
+
+Function ReadFileBytes(ByVal path As String) As Byte()
+' Reads an entire file into a 1-based Byte array. Every offset used by the
+' functions below is expressed as a 0-based byte offset (matching how the
+' PHI/MS-CFB binary layouts are documented/discovered), so callers pass
+' 0-based offsets and each helper does the "+1" conversion to this 1-based
+' array internally - keep that convention consistent when adding to this.
+    Dim fnum As Integer, n As Long, b() As Byte
+    fnum = FreeFile
+    Open path For Binary Access Read As #fnum
+    n = LOF(fnum)
+    If n > 0 Then
+        ReDim b(1 To n)
+        Get #fnum, 1, b
+    End If
+    Close #fnum
+    ReadFileBytes = b
+End Function
+
+Function CFB_U16(b() As Byte, ByVal off As Long) As Long
+    CFB_U16 = CLng(b(off + 1)) + CLng(b(off + 2)) * 256&
+End Function
+
+Function CFB_U32(b() As Byte, ByVal off As Long) As Double
+' Returns a Double, not Long: sector-chain sentinel values like ENDOFCHAIN
+' (&HFFFFFFFF) and FREESECT (&HFFFFFFFE) overflow a signed 32-bit Long when
+' reconstructed by byte-shifting, so Double (exact for integers this size)
+' is used throughout the CFB reader instead.
+    CFB_U32 = CDbl(b(off + 1)) + CDbl(b(off + 2)) * 256# + CDbl(b(off + 3)) * 65536# + CDbl(b(off + 4)) * 16777216#
+End Function
+
+Function BytesToSingleLE(b() As Byte, ByVal off As Long) As Single
+' Little-endian IEEE754 float32 reconstruction via the standard VBA LSet
+' byte-reinterpretation trick (relies on the host CPU being little-endian,
+' true for every platform this codebase targets: Windows x86/x64 and both
+' Intel and Apple Silicon Mac).
+    Dim src As T_Bytes4, dst As T_Single4, i As Long
+    For i = 1 To 4
+        src.b(i) = b(off + i)
+    Next i
+    LSet dst = src
+    BytesToSingleLE = dst.s
+End Function
+
+Function BytesToDoubleBE(b() As Byte, ByVal off As Long) As Double
+' Big-endian IEEE754 float64 (used by the older "Platform: UNIX"-flavored
+' .spe files) - byte-reverse into the little-endian layout LSet expects,
+' then reuse the same reinterpretation trick as BytesToDoubleLE.
+    Dim src As T_Bytes8, dst As T_Double8, i As Long
+    For i = 1 To 8
+        src.b(i) = b(off + (8 - i) + 1)
+    Next i
+    LSet dst = src
+    BytesToDoubleBE = dst.d
+End Function
+
+Function BytesToDoubleLE(b() As Byte, ByVal off As Long) As Double
+    Dim src As T_Bytes8, dst As T_Double8, i As Long
+    For i = 1 To 8
+        src.b(i) = b(off + i)
+    Next i
+    LSet dst = src
+    BytesToDoubleLE = dst.d
+End Function
+
+Function FindBytes4(b() As Byte, ByVal b1 As Integer, ByVal b2 As Integer, ByVal b3 As Integer, ByVal b4 As Integer, ByVal startAt As Long) As Long
+' Scans for a specific 4-byte marker (used to find "EOFH" in .spe files).
+' startAt/return value are 1-based positions in b(), matching ReadFileBytes.
+    Dim i As Long, n As Long
+    n = UBound(b)
+    For i = startAt To n - 3
+        If b(i) = b1 And b(i + 1) = b2 And b(i + 2) = b3 And b(i + 3) = b4 Then
+            FindBytes4 = i
+            Exit Function
+        End If
+    Next i
+    FindBytes4 = 0
+End Function
+
+Function BytesToAsciiString(b() As Byte, ByVal startPos As Long, ByVal endPos As Long) As String
+' Converts a range of 1-based byte positions to a plain-ASCII String. Only
+' used on the .spe text header (a few KB at most), never on the binary data
+' section, so building it a character at a time is fast enough here.
+    Dim s As String, i As Long
+    If endPos < startPos Then BytesToAsciiString = "": Exit Function
+    s = String(endPos - startPos + 1, " ")
+    For i = startPos To endPos
+        Mid$(s, i - startPos + 1, 1) = Chr$(b(i))
+    Next i
+    BytesToAsciiString = s
+End Function
+
+Function SplitLinesSafe(ByVal s As String) As Variant
+' Splits on CRLF or bare LF (both appear across the sample .spe files - PC-
+' platform exports use CRLF, the older UNIX-platform export uses bare LF).
+    Dim s2 As String
+    s2 = Replace(s, vbCrLf, vbLf)
+    s2 = Replace(s2, vbCr, vbLf)
+    SplitLinesSafe = Split(s2, vbLf)
+End Function
+
+Function TokenizeWS(ByVal s As String) As Variant
+' Whitespace tokenizer that collapses runs of multiple spaces (the .spe
+' header pads fields with variable amounts of whitespace, e.g.
+' "0.959040    11.75") before a plain single-space Split.
+    Dim s2 As String
+    s2 = Trim$(s)
+    Do While InStr(s2, "  ") > 0
+        s2 = Replace(s2, "  ", " ")
+    Loop
+    TokenizeWS = Split(s2, " ")
+End Function
+
+' ---- Compound File Binary Format (OLE2/"structured storage") reader -------
+' Thermo Avantage's .vgd files are small OLE2 containers (same wrapper format
+' as legacy .doc/.xls) holding a handful of named streams (VGData,
+' VGDataAxes, VGSpaceAxes, ...). VBA has no built-in support for this format
+' (unlike, say, Python's olefile), so this is a minimal from-scratch reader:
+' just enough of the MS-CFB spec to walk the FAT/Mini-FAT chains and pull out
+' one named stream's raw bytes. Validated against 7 real Avantage-exported
+' .vgd files, including streams both under and over the 4096-byte mini-stream
+' cutoff (so both the regular-FAT and mini-FAT paths below are exercised).
+
+Function CFB_ReadChain(fileBytes() As Byte, fat() As Double, ByVal startSector As Long, ByVal sectorSize As Long, ByVal totalSize As Long) As Byte()
+' Follows a regular FAT sector chain starting at startSector and returns the
+' concatenated bytes, trimmed to totalSize (pass -1 to keep every sector's
+' bytes untrimmed, used for the directory stream which has no simple size).
+    Dim chunks() As Long, cnt As Long, sec As Long, nextVal As Double
+    ReDim chunks(0 To 255)
+    cnt = 0
+    sec = startSector
+    Do While sec >= 0 And cnt < 100000
+        If cnt > UBound(chunks) Then ReDim Preserve chunks(0 To (UBound(chunks) + 1) * 2 - 1)
+        chunks(cnt) = sec
+        cnt = cnt + 1
+        nextVal = fat(sec)
+        If nextVal >= 4294967293# Then Exit Do   ' ENDOFCHAIN/FREESECT/FATSECT/DIFSECT sentinels
+        sec = CLng(nextVal)
+    Loop
+
+    Dim totalBytes As Long, result() As Byte, i As Long, k As Long, srcOff As Long
+    totalBytes = cnt * sectorSize
+    ReDim result(1 To totalBytes)
+    For i = 0 To cnt - 1
+        srcOff = 512 + chunks(i) * sectorSize   ' sector 0 begins right after the 512-byte header
+        For k = 1 To sectorSize
+            result(i * sectorSize + k) = fileBytes(srcOff + k)
+        Next k
+    Next i
+
+    If totalSize >= 0 And totalSize < totalBytes Then
+        Dim trimmed() As Byte, t As Long
+        ReDim trimmed(1 To totalSize)
+        For t = 1 To totalSize
+            trimmed(t) = result(t)
+        Next t
+        CFB_ReadChain = trimmed
+    Else
+        CFB_ReadChain = result
+    End If
+End Function
+
+Function CFB_ReadMiniChain(miniStreamBytes() As Byte, miniFat() As Double, ByVal startSector As Long, ByVal miniSectorSize As Long, ByVal totalSize As Long) As Byte()
+' Same idea as CFB_ReadChain, but for streams small enough (< the mini-stream
+' cutoff, typically 4096 bytes) to live in the mini-FAT/mini-stream instead -
+' reads from an in-memory buffer (the root storage's own regular-FAT stream)
+' rather than the file directly.
+    Dim chunks() As Long, cnt As Long, sec As Long, nextVal As Double
+    ReDim chunks(0 To 255)
+    cnt = 0
+    sec = startSector
+    Do While sec >= 0 And cnt < 100000
+        If cnt > UBound(chunks) Then ReDim Preserve chunks(0 To (UBound(chunks) + 1) * 2 - 1)
+        chunks(cnt) = sec
+        cnt = cnt + 1
+        nextVal = miniFat(sec)
+        If nextVal >= 4294967293# Then Exit Do
+        sec = CLng(nextVal)
+    Loop
+
+    Dim totalBytes As Long, result() As Byte, i As Long, k As Long, srcOff As Long
+    totalBytes = cnt * miniSectorSize
+    ReDim result(1 To totalBytes)
+    For i = 0 To cnt - 1
+        srcOff = chunks(i) * miniSectorSize   ' 0-based offset within miniStreamBytes
+        For k = 1 To miniSectorSize
+            result(i * miniSectorSize + k) = miniStreamBytes(srcOff + k)
+        Next k
+    Next i
+
+    If totalSize >= 0 And totalSize < totalBytes Then
+        Dim trimmed() As Byte, t As Long
+        ReDim trimmed(1 To totalSize)
+        For t = 1 To totalSize
+            trimmed(t) = result(t)
+        Next t
+        CFB_ReadMiniChain = trimmed
+    Else
+        CFB_ReadMiniChain = result
+    End If
+End Function
+
+Function CFB_ReadEntryName(dirBytes() As Byte, ByVal baseOff As Long, ByVal nameLenBytes As Long) As String
+' Directory entry names are UTF-16LE; every stream name this codebase looks
+' for (VGData, VGDataAxes, VGSpaceAxes, ...) is plain ASCII, so only the low
+' byte of each UTF-16 code unit is read.
+    Dim nChars As Long, i As Long, s As String
+    nChars = (nameLenBytes \ 2) - 1
+    If nChars < 0 Then nChars = 0
+    s = ""
+    For i = 0 To nChars - 1
+        s = s & Chr$(dirBytes(baseOff + i * 2 + 1))
+    Next i
+    CFB_ReadEntryName = s
+End Function
+
+Function CFB_ReadStream(fileBytes() As Byte, ByVal streamName As String) As Byte()
+' Main entry point: returns the raw bytes of the named stream inside an
+' MS-CFB (OLE2) compound file. Raises an error (via Err.Raise) if the
+' stream isn't found or the file uses a DIFAT chain (i.e. is large/complex
+' enough to need more than 109 FAT sectors) - real .vgd single-spectrum
+' snapshot files are far too small (10s of KB) for that to occur.
+    Dim sectorShift As Long, sectorSize As Long
+    Dim miniSectorShift As Long, miniSectorSize As Long
+    Dim numFatSectors As Long, firstDirSector As Double
+    Dim miniStreamCutoff As Double, firstMiniFatSector As Double, numMiniFatSectors As Long
+    Dim numDifatSectors As Long
+    Dim i As Long
+
+    sectorShift = CFB_U16(fileBytes, 30)
+    sectorSize = CLng(2 ^ sectorShift)
+    miniSectorShift = CFB_U16(fileBytes, 32)
+    miniSectorSize = CLng(2 ^ miniSectorShift)
+    numFatSectors = CLng(CFB_U32(fileBytes, 44))
+    firstDirSector = CFB_U32(fileBytes, 48)
+    miniStreamCutoff = CFB_U32(fileBytes, 56)
+    firstMiniFatSector = CFB_U32(fileBytes, 60)
+    numMiniFatSectors = CLng(CFB_U32(fileBytes, 64))
+    numDifatSectors = CLng(CFB_U32(fileBytes, 72))
+
+    If numDifatSectors > 0 Then
+        Err.Raise vbObjectError + 1, "CFB_ReadStream", "This .vgd file is larger/more complex than expected (uses a DIFAT chain) - not supported."
+    End If
+
+    Dim fatSectorLocs() As Double
+    ReDim fatSectorLocs(0 To numFatSectors - 1)
+    For i = 0 To numFatSectors - 1
+        fatSectorLocs(i) = CFB_U32(fileBytes, 76 + i * 4)   ' first 109 DIFAT entries live in the header itself
+    Next i
+
+    Dim entriesPerSector As Long
+    entriesPerSector = sectorSize \ 4
+    Dim fat() As Double, secBase As Long, j As Long
+    ReDim fat(0 To numFatSectors * entriesPerSector - 1)
+    For i = 0 To numFatSectors - 1
+        secBase = 512 + CLng(fatSectorLocs(i)) * sectorSize
+        For j = 0 To entriesPerSector - 1
+            fat(i * entriesPerSector + j) = CFB_U32(fileBytes, secBase + j * 4)
+        Next j
+    Next i
+
+    Dim dirBytes() As Byte
+    dirBytes = CFB_ReadChain(fileBytes, fat, CLng(firstDirSector), sectorSize, -1)
+
+    Dim numDirEntries As Long
+    numDirEntries = (UBound(dirBytes) - LBound(dirBytes) + 1) \ 128
+
+    Dim rootStartSector As Double, rootSize As Double
+    Dim targetStartSector As Double, targetSize As Double
+    Dim foundTarget As Boolean
+    foundTarget = False
+
+    Dim baseOff As Long, nameLen As Long, nm As String, objType As Long, startSec As Double, sz As Double
+    For i = 0 To numDirEntries - 1
+        baseOff = i * 128
+        nameLen = CFB_U16(dirBytes, baseOff + 64)
+        If nameLen > 0 Then
+            nm = CFB_ReadEntryName(dirBytes, baseOff, nameLen)
+            objType = dirBytes(baseOff + 66 + 1)
+            startSec = CFB_U32(dirBytes, baseOff + 116)
+            sz = CFB_U32(dirBytes, baseOff + 120)
+            If objType = 5 Then    ' root storage entry
+                rootStartSector = startSec
+                rootSize = sz
+            End If
+            If StrComp(nm, streamName, vbBinaryCompare) = 0 Then
+                targetStartSector = startSec
+                targetSize = sz
+                foundTarget = True
+            End If
+        End If
+    Next i
+
+    If Not foundTarget Then
+        Err.Raise vbObjectError + 2, "CFB_ReadStream", "Stream '" & streamName & "' not found in this .vgd file."
+    End If
+
+    Dim outBytes() As Byte
+    If targetSize >= miniStreamCutoff Then
+        outBytes = CFB_ReadChain(fileBytes, fat, CLng(targetStartSector), sectorSize, CLng(targetSize))
+    Else
+        Dim miniStreamBytes() As Byte
+        miniStreamBytes = CFB_ReadChain(fileBytes, fat, CLng(rootStartSector), sectorSize, CLng(rootSize))
+
+        Dim miniFatBytes() As Byte, miniFat() As Double, mfi As Long
+        miniFatBytes = CFB_ReadChain(fileBytes, fat, CLng(firstMiniFatSector), sectorSize, -1)
+        ReDim miniFat(0 To (UBound(miniFatBytes) \ 4) - 1)
+        For mfi = 0 To UBound(miniFat)
+            miniFat(mfi) = CFB_U32(miniFatBytes, mfi * 4)
+        Next mfi
+
+        outBytes = CFB_ReadMiniChain(miniStreamBytes, miniFat, CLng(targetStartSector), miniSectorSize, CLng(targetSize))
+    End If
+
+    CFB_ReadStream = outBytes
+End Function
+
+' ---- PHI MultiPak .spe header helpers --------------------------------------
+
+Function SPE_LastValue(headerLines() As String, ByVal key As String, ByVal defaultVal As String) As String
+' .spe headers list a "Full" library of every possible region definition
+' first, then the actually-acquired list last (both under similarly-named
+' keys, e.g. "NoSpectralRegFull:"/"NoSpectralReg:") - scanning the whole
+' header and keeping the LAST match for an exact key naturally lands on the
+' real, acquired value.
+    Dim i As Long, colonPos As Long, lineKey As String, result As String
+    result = defaultVal
+    For i = LBound(headerLines) To UBound(headerLines)
+        colonPos = InStr(headerLines(i), ":")
+        If colonPos > 0 Then
+            lineKey = Trim$(mid$(headerLines(i), 1, colonPos - 1))
+            If StrComp(lineKey, key, vbTextCompare) = 0 Then
+                result = Trim$(mid$(headerLines(i), colonPos + 1))
+            End If
+        End If
+    Next i
+    SPE_LastValue = result
+End Function
+
+Function SPE_AllValues(headerLines() As String, ByVal key As String) As Variant
+' Like SPE_LastValue but returns every matching line's value in order
+' (needed for "PlatenDesc:", which can appear twice with different content).
+    Dim results() As String, cnt As Long, i As Long, colonPos As Long, lineKey As String
+    ReDim results(0 To UBound(headerLines))
+    cnt = 0
+    For i = LBound(headerLines) To UBound(headerLines)
+        colonPos = InStr(headerLines(i), ":")
+        If colonPos > 0 Then
+            lineKey = Trim$(mid$(headerLines(i), 1, colonPos - 1))
+            If StrComp(lineKey, key, vbTextCompare) = 0 Then
+                results(cnt) = Trim$(mid$(headerLines(i), colonPos + 1))
+                cnt = cnt + 1
+            End If
+        End If
+    Next i
+    If cnt = 0 Then
+        SPE_AllValues = Split("", ",")   ' zero-length array
+    Else
+        ReDim Preserve results(0 To cnt - 1)
+        SPE_AllValues = results
+    End If
+End Function
+
+Function SPE_FindLastNoSpectralRegIdx(headerLines() As String) As Long
+' Exact-key match only ("NoSpectralReg:", not "NoSpectralRegFull:") - see
+' SPE_LastValue's comment for why the LAST occurrence is the real one.
+    Dim i As Long, colonPos As Long, lineKey As String, result As Long
+    result = -1
+    For i = LBound(headerLines) To UBound(headerLines)
+        colonPos = InStr(headerLines(i), ":")
+        If colonPos > 0 Then
+            lineKey = Trim$(mid$(headerLines(i), 1, colonPos - 1))
+            If StrComp(lineKey, "NoSpectralReg", vbTextCompare) = 0 Then result = i
+        End If
+    Next i
+    SPE_FindLastNoSpectralRegIdx = result
+End Function
+
+Function SPE_ExtractFirstNumber(ByVal s As String, ByVal defaultVal As Double) As Double
+' Pulls the first numeric token out of a free-text header value, e.g.
+' "Al 1486.7 mono" -> 1486.7, or "40.04 W" -> 40.04.
+    Dim toks As Variant, i As Long
+    toks = TokenizeWS(s)
+    For i = LBound(toks) To UBound(toks)
+        If IsNumeric(toks(i)) Then
+            SPE_ExtractFirstNumber = CDbl(toks(i))
+            Exit Function
+        End If
+    Next i
+    SPE_ExtractFirstNumber = defaultVal
+End Function
+
+Sub SPE_ParseFile(ByVal path As String, ByRef info As T_SPEInfo)
+' Shared .spe header + binary-layout parser, factored out of ImportSPE_OneFile
+' so debugAll's batch splitter (SPE_ImportSplit, below) parses identically to
+' the interactive ImportSPE path without duplicating ~60 lines of header/
+' region-metadata parsing. ImportSPE_OneFile is left doing its own inline
+' parsing, unchanged, so this addition carries zero risk to that already-
+' validated path - only SPE_ImportSplit calls this.
+    Dim eofhPos As Long
+    Dim headerText As String, headerLines() As String
+    Dim noRegIdx As Long
+    Dim i As Long, colonPos As Long, lineKey As String, gotRegions As Long, r As Long
+    Dim regionLines() As String
+    Dim toks As Variant, xraySrc As String, xToks As Variant, icToks As Variant
+    Dim platenLines As Variant, acqDate As String, dToks As Variant, platform As String
+
+    info.fileBytes = ReadFileBytes(path)
+
+    eofhPos = FindBytes4(info.fileBytes, 69, 79, 70, 72, 1)   ' "EOFH"
+    If eofhPos = 0 Then
+        Err.Raise vbObjectError + 20, "SPE_ParseFile", "Could not find the EOFH marker - not a recognized PHI MultiPak .spe file."
+    End If
+
+    headerText = BytesToAsciiString(info.fileBytes, 1, eofhPos - 1)
+    headerLines = SplitLinesSafe(headerText)
+
+    info.tailStart = eofhPos + 4
+    Do While info.tailStart <= UBound(info.fileBytes) And (info.fileBytes(info.tailStart) = 13 Or info.fileBytes(info.tailStart) = 10)
+        info.tailStart = info.tailStart + 1
+    Loop
+
+    noRegIdx = SPE_FindLastNoSpectralRegIdx(headerLines)
+    If noRegIdx = -1 Then
+        Err.Raise vbObjectError + 21, "SPE_ParseFile", "No 'NoSpectralReg:' field found in the .spe header."
+    End If
+    info.noReg = CLng(Trim$(mid$(headerLines(noRegIdx), InStr(headerLines(noRegIdx), ":") + 1)))
+    If info.noReg < 1 Then
+        Err.Raise vbObjectError + 22, "SPE_ParseFile", "This .spe file declares zero spectral regions."
+    End If
+
+    ReDim regionLines(1 To info.noReg)
+    gotRegions = 0
+    For i = noRegIdx + 1 To UBound(headerLines)
+        If gotRegions >= info.noReg Then Exit For
+        colonPos = InStr(headerLines(i), ":")
+        If colonPos > 0 Then
+            lineKey = Trim$(mid$(headerLines(i), 1, colonPos - 1))
+            If StrComp(lineKey, "SpectralRegDef", vbTextCompare) = 0 Then
+                gotRegions = gotRegions + 1
+                regionLines(gotRegions) = Trim$(mid$(headerLines(i), colonPos + 1))
+            End If
+        End If
+    Next i
+    If gotRegions < info.noReg Then
+        Err.Raise vbObjectError + 23, "SPE_ParseFile", "Expected " & info.noReg & " 'SpectralRegDef:' lines but only found " & gotRegions & "."
+    End If
+
+    ReDim info.regName(1 To info.noReg): ReDim info.regAtomicNum(1 To info.noReg): ReDim info.regNpts(1 To info.noReg)
+    ReDim info.regStep(1 To info.noReg): ReDim info.regStart(1 To info.noReg): ReDim info.regSens(1 To info.noReg): ReDim info.regPassEnergy(1 To info.noReg)
+    For r = 1 To info.noReg
+        toks = TokenizeWS(regionLines(r))
+        info.regName(r) = toks(2)
+        info.regAtomicNum(r) = CLng(toks(3))
+        info.regNpts(r) = CLng(toks(4))
+        info.regStep(r) = CDbl(toks(5))
+        info.regStart(r) = CDbl(toks(6))
+        info.regSens(r) = CDbl(toks(10))
+        info.regPassEnergy(r) = CDbl(toks(11))
+    Next r
+
+    platform = SPE_LastValue(headerLines, "Platform", "PC")
+    info.isPC = (StrComp(platform, "PC", vbTextCompare) <> 0) = False   ' isPC = True iff platform = "PC"
+
+    If info.isPC Then
+        info.headerLen = 16 + 96 * info.noReg
+        info.elemSize = 4
+        info.interTrailer = 0
+    Else
+        info.headerLen = 104 * info.noReg
+        info.elemSize = 8
+        info.interTrailer = 4
+    End If
+
+    xraySrc = SPE_LastValue(headerLines, "XraySource", "Al 1486.6 mono")
+    info.peVal = SPE_ExtractFirstNumber(xraySrc, 1486.6)
+    xToks = TokenizeWS(xraySrc)
+    info.srcElement = xToks(0)
+    info.srcMode = xToks(UBound(xToks))
+    info.xrayPower = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "XrayPower", "0"), 0)
+    info.beamDia = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "XrayBeamDiameter", "0"), 0)
+    info.srcAngle = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "SourceAnalyserAngle", "0"), 0)
+    info.wfVal = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "AnalyserWorkFcn", "4.0"), 4#)
+    info.analyserMode = SPE_LastValue(headerLines, "AnalyserMode", "FAT")
+    info.instrument = SPE_LastValue(headerLines, "InstrumentModel", "PHI Instrument")
+    info.operatorName = SPE_LastValue(headerLines, "Operator", "")
+    icToks = TokenizeWS(SPE_LastValue(headerLines, "IntensityCalCoeff", "50.000 0.371"))
+    If UBound(icToks) >= 1 Then
+        info.intensityCal = CStr(CDbl(icToks(0))) & " " & CStr(CDbl(icToks(1)))
+    Else
+        info.intensityCal = "50 0.371"
+    End If
+    platenLines = SPE_AllValues(headerLines, "PlatenDesc")
+    info.platen1 = ""
+    If UBound(platenLines) >= 0 Then info.platen1 = platenLines(0)
+    info.platen2 = info.platen1
+
+    acqDate = SPE_LastValue(headerLines, "AcqFileDate", SPE_LastValue(headerLines, "FileDate", ""))
+    dToks = Split(Trim$(acqDate), " ")
+    info.yearStr = "": info.monthStr = "": info.dayStr = ""
+    If UBound(dToks) >= 2 Then
+        info.yearStr = dToks(0): info.monthStr = dToks(1): info.dayStr = dToks(2)
+    End If
+End Sub
+
+Sub SPE_ImportSplit(ByVal path As String)
+' Used by debugAll's batch modes (modex=1/2) in place of Workbooks.Open,
+' since .spe is not an Excel-openable format. Unlike the interactive
+' ImportSPE (which combines every region of a file into one multi-block
+' VAMAS sheet in the CURRENT workbook), debugAll's own convention is one
+' saved .xlsx per unit of work - and a single .spe file can hold several
+' regions (e.g. a survey plus multiple narrow scans), so here each region
+' becomes its OWN workbook: parsed, written, analyzed via the normal
+' CLAM2/LoadVAMAS pipeline (SPE embeds its own photon energy, so - unlike
+' .vgd below - this can run unattended), saved, and closed before moving on
+' to the next region.
+    Dim info As T_SPEInfo
+    Dim baseName As String, slashPos As Long, dotPos As Long, destFolder As String
+    Dim r As Long, regionByteStart() As Long, curPos As Long
+    Dim species As String, transition As String, m As String, ci As Long
+    Dim wbNameOnEntry As String
+
+    ' debugAll runs this with NO workbook open at all in one real scenario
+    ' (Sub Initial's own "Err.Number = 91 -> Call debugAll" fallback, for
+    ' exactly that case) - ActiveWorkbook.Name would itself raise error 91
+    ' right here, before SPEImportSplit_Err below is even armed, silently
+    ' unwinding all the way up to Initial's still-active On Error Resume
+    ' Next and abandoning the rest of this Sub (and the whole debugAll
+    ' loop) with no dialog. Match the "ActiveWorkbook Is Nothing" check
+    ' debugAll's own loop already uses instead of assuming one exists.
+    wbNameOnEntry = ""
+    If Not ActiveWorkbook Is Nothing Then wbNameOnEntry = ActiveWorkbook.Name
+    On Error GoTo SPEImportSplit_Err
+    Call SPE_ParseFile(path, info)
+
+    baseName = path
+    slashPos = InStrRev(baseName, backSlash)
+    If slashPos > 0 Then
+        destFolder = mid$(baseName, 1, slashPos)
+        baseName = mid$(baseName, slashPos + 1)
+    Else
+        destFolder = ""
+    End If
+    dotPos = InStrRev(baseName, ".")
+    If dotPos > 0 Then baseName = mid$(baseName, 1, dotPos - 1)
+    If Len(baseName) > 25 Then baseName = mid$(baseName, 1, 25)
+
+    ' Per-region starting byte offset into the file's binary data section -
+    ' same accumulation ImportSPE_OneFile does inline, computed once here
+    ' since every region needs it (not just the one being written this pass).
+    ReDim regionByteStart(1 To info.noReg)
+    curPos = info.tailStart + info.headerLen
+    For r = 1 To info.noReg
+        regionByteStart(r) = curPos
+        curPos = curPos + info.regNpts(r) * info.elemSize
+        If r < info.noReg Then curPos = curPos + info.interTrailer
+    Next r
+
+    For r = 1 To info.noReg
+        If info.regAtomicNum(r) = 111 Then   ' 111 is the sentinel for a wide "Survey" region
+            species = "Sur": transition = ""
+        Else
+            m = info.regName(r)
+            species = ""
+            ci = 1
+            Do While ci <= Len(m) And mid$(m, ci, 1) Like "[A-Za-z]"
+                ci = ci + 1
+            Loop
+            species = mid$(m, 1, ci - 1)
+            transition = mid$(m, ci)
+        End If
+
+        Call SPE_WriteOneRegion(info, r, regionByteStart(r), destFolder, baseName, species & transition)
+        DoEvents    ' let Excel fully settle the just-closed workbook (window teardown,
+                    ' file handle release) before the next region's Workbooks.Add fires -
+                    ' running this loop at full speed without a breath between regions
+                    ' reproduced an intermittent Overflow inside LoadVAMAS for the 2nd+
+                    ' region that a manually-stepped-through run (naturally slower) did not.
+    Next r
+
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Exit Sub
+
+SPEImportSplit_Err:
+    MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .spe import"
+    On Error Resume Next
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    On Error GoTo 0
+End Sub
+
+Sub SPE_WriteOneRegion(info As T_SPEInfo, ByVal r As Long, ByVal regionPos As Long, ByVal destFolder As String, ByVal baseName As String, ByVal regLabel As String)
+' Builds a single-region VAMAS text block (numRegions=1, numBlocks=1 in the
+' file-level header, unlike ImportSPE_OneFile's combined multi-block form)
+' in a brand-new workbook, saves it next to the source .spe file, and runs
+' it through the normal CLAM2/LoadVAMAS pipeline before closing it.
+    Dim totalLines As Long
+    totalLines = 20 + 50 + info.regNpts(r)   ' 18-line file header + 2 trailer lines + 50 fixed lines, single region
+
+    Dim vmsArr() As Variant, rowIdx As Long
+    ReDim vmsArr(1 To totalLines, 1 To 1)
+
+    Dim expIdField As String
+    If Len(info.yearStr) > 0 And info.isPC Then
+        expIdField = info.yearStr & Format(Val(info.monthStr), "00") & Format(Val(info.dayStr), "00") & " "
+    Else
+        expIdField = " "
+    End If
+
+    vmsArr(1, 1) = "VAMAS Surface Chemical Analysis Standard Data Transfer Format 1988 May 4"
+    vmsArr(2, 1) = "Ulvac-Phi,Inc."
+    vmsArr(3, 1) = info.instrument & " "
+    vmsArr(4, 1) = IIf(Len(info.operatorName) > 0, info.operatorName & " ", " ")
+    vmsArr(5, 1) = expIdField
+    vmsArr(6, 1) = 3
+    vmsArr(7, 1) = "exported from PHI-MultiPak"
+    vmsArr(8, 1) = IIf(Len(info.platen1) > 0, info.platen1 & " ", " ")
+    vmsArr(9, 1) = IIf(Len(info.platen2) > 0, info.platen2 & " ", " ")
+    vmsArr(10, 1) = "NORM"
+    vmsArr(11, 1) = "REGULAR"
+    vmsArr(12, 1) = "1 "
+    vmsArr(13, 1) = 0: vmsArr(14, 1) = 0: vmsArr(15, 1) = 0: vmsArr(16, 1) = 0: vmsArr(17, 1) = 0
+    vmsArr(18, 1) = "1 "
+    rowIdx = 19
+
+    vmsArr(rowIdx, 1) = "Block No.1 ": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "Sample ID : 1": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.yearStr & " ": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.monthStr & " ": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.dayStr & " ": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 2: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "IntensityCalCoeff: " & info.intensityCal & " ": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "XPS": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.srcElement & " " & info.srcMode: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.peVal: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.xrayPower: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.beamDia: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.beamDia: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 90: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.analyserMode: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.regPassEnergy(r): rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 5: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.wfVal: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 200: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 200: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.srcAngle: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 270: rowIdx = rowIdx + 1
+
+    ' regLabel already holds species & transition concatenated (computed once
+    ' by the caller so it can also be reused for the saved-file name) - split
+    ' it back apart the same way ImportSPE_OneFile does, rather than
+    ' recomputing from info.regName(r) a second time with different logic
+    ' that could drift out of sync.
+    Dim species As String, transition As String, ci2 As Long
+    If info.regAtomicNum(r) = 111 Then
+        species = "Sur": transition = ""
+    Else
+        ci2 = 1
+        Do While ci2 <= Len(regLabel) And mid$(regLabel, ci2, 1) Like "[A-Za-z]"
+            ci2 = ci2 + 1
+        Loop
+        species = mid$(regLabel, 1, ci2 - 1)
+        transition = mid$(regLabel, ci2)
+    End If
+
+    vmsArr(rowIdx, 1) = species: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = transition: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "Binding Energy": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "eV": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.regStart(r): rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.regStep(r): rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "Intensity": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "c/s": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = "pulse counting": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.regSens(r): rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 25: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 90: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = -0.002: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = info.regNpts(r): rowIdx = rowIdx + 1
+
+    Dim minRow As Long, maxRow As Long, minV As Double, maxV As Double, n As Long, yVal As Double
+    minRow = rowIdx: rowIdx = rowIdx + 1
+    maxRow = rowIdx: rowIdx = rowIdx + 1
+
+    minV = 0: maxV = 0
+    For n = 1 To info.regNpts(r)
+        If info.isPC Then
+            yVal = BytesToSingleLE(info.fileBytes, regionPos - 1 + (n - 1) * info.elemSize)
+        Else
+            yVal = BytesToDoubleBE(info.fileBytes, regionPos - 1 + (n - 1) * info.elemSize)
+        End If
+        vmsArr(rowIdx, 1) = yVal
+        rowIdx = rowIdx + 1
+        If n = 1 Then
+            minV = yVal: maxV = yVal
+        Else
+            If yVal < minV Then minV = yVal
+            If yVal > maxV Then maxV = yVal
+        End If
+    Next n
+    vmsArr(minRow, 1) = minV
+    vmsArr(maxRow, 1) = maxV
+
+    vmsArr(rowIdx, 1) = "end of experiment": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = ""
+
+    Dim wbFullPath As String, sheetNameNew As String
+    wbFullPath = destFolder & baseName & "_" & regLabel & ".xlsx"
+
+    Workbooks.Add
+    ' ImportSPE_OneFile (the already-validated interactive path) always
+    ' renames its fresh sheet to "Vamas_<name>" before writing the VAMAS text
+    ' and calling CLAM2 - this Sub was missing that rename entirely, leaving
+    ' Workbooks.Add's default sheet name ("Sheet1") in place. LoadVAMAS's own
+    ' single-region branch (numRegions=1, the "Else" case) does
+    ' "If StrComp(mid$(strSheetDataName, 1, 6), ""Vamas_"", 1) = 0 Then
+    ' strSheetDataName = mid$(strSheetDataName, 7, ...)" to strip a "Vamas_"
+    ' prefix it expects to already be there from that same validated rename -
+    ' without it, strSheetDataName stayed "Sheet1", so the sheet this Sub's
+    ' own CLAM2 call was analyzing didn't match the naming convention every
+    ' other part of this pipeline (LoadVAMAS included) assumes a VAMAS-import
+    ' sheet has.
+    sheetNameNew = baseName & "_" & regLabel
+    If Len(sheetNameNew) > 25 Then sheetNameNew = mid$(sheetNameNew, 1, 25)
+    ActiveSheet.Name = "Vamas_" & sheetNameNew
+    If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
+    Application.DisplayAlerts = False
+    ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Application.DisplayAlerts = True
+
+    Range(Cells(1, 1), Cells(totalLines, 1)).Value = vmsArr
+
+    ' Local error trap around Call CLAM2 only: SPE_ImportSplit's own
+    ' "On Error GoTo SPEImportSplit_Err" stays armed for its ENTIRE per-region
+    ' loop (it's a Sub-level handler, not scoped to just the header-parsing
+    ' call at the top) - so an error raised anywhere inside CLAM2's call chain
+    ' (LoadVAMAS, FormatCLAM2, ElemXPS, ...) for THIS region, with no handler
+    ' of its own active in between, propagates straight up to that caller and
+    ' aborts the WHOLE loop via its Exit Sub, abandoning every remaining
+    ' region - exactly what happened here: the first region (C1s) succeeded,
+    ' then a genuine data-dependent Overflow in a later region's own CLAM2 run
+    ' (not the earlier DoEvents/timing theory - that fix made no difference)
+    ' unwound past this whole Sub and silently dropped Survey/O1s from the
+    ' batch. Catching it locally, right here, means SPE_WriteOneRegion always
+    ' returns normally to its caller regardless of what CLAM2 does, so the
+    ' per-region loop in SPE_ImportSplit keeps going through every remaining
+    ' region even if one of them fails.
+    On Error GoTo CLAM2Err
+    testMacro = "debug"     ' batch mode: no interactive prompts (matches every other debugAll dispatch path)
+    Call CLAM2
+    testMacro = vbNullString
+    On Error GoTo 0
+    GoTo SPE_WriteOneRegion_SaveAndClose
+
+CLAM2Err:
+    MsgBox "Region """ & regLabel & """ from """ & baseName & """ could not be fully analyzed: " & Err.Description & " (Err.Number=" & Err.Number & ")" & vbCrLf & "The raw region data was still saved to """ & wbFullPath & """; other regions in this file will continue to be processed.", vbExclamation, "debugAll: .spe import"
+    testMacro = vbNullString
+    Resume SPE_WriteOneRegion_SaveAndClose
+
+SPE_WriteOneRegion_SaveAndClose:
+    On Error GoTo 0     ' v9.07: disarm CLAM2Err - a failing Close must not loop back into it
+    Application.DisplayAlerts = False
+    If WorkbookOpen(mid$(wbFullPath, InStrRev(wbFullPath, backSlash) + 1)) Then
+        Workbooks(mid$(wbFullPath, InStrRev(wbFullPath, backSlash) + 1)).Close SaveChanges:=True
+    End If
+    Application.DisplayAlerts = True
+End Sub
+
+Sub VGD_ImportSplit(ByVal path As String)
+' Used by debugAll's batch modes (modex=1/2), in place of Workbooks.Open,
+' since .vgd is not an Excel-openable format either. Unlike SPE_ImportSplit
+' above, this deliberately does NOT call CLAM2: a .vgd snapshot carries no
+' photon energy (see ImportVGD's own header comment), and KeBL's photon-
+' energy InputBox has no silent-skip path under testMacro="debug" the way
+' ElemXPS's does - it only skips prompting when Cells(1,2) already holds a
+' "PE: <value> eV" string, which a raw KE/eV import never has. Running
+' CLAM2 here would therefore pop an unattended InputBox once per file, which
+' defeats batch automation - so this only creates and saves the raw KE/eV
+' workbook, exactly like the interactive ImportVGD, and leaves running the
+' analysis macro (with its photon-energy prompt) to the user afterward.
+    Dim fileBytes() As Byte, axesData() As Byte, spaceData() As Byte, yData() As Byte
+    Dim npts As Long, startKE As Double, stepKE As Double
+    Dim n As Long
+    Dim baseName As String, slashPos As Long, dotPos As Long, destFolder As String
+    Dim wbFullPath As String, wbNameOnEntry As String
+
+    ' Same "no workbook open at all" case as SPE_ImportSplit above - see its
+    ' comment for why this must check Is Nothing rather than assume
+    ' ActiveWorkbook.Name is safe to read.
+    wbNameOnEntry = ""
+    If Not ActiveWorkbook Is Nothing Then wbNameOnEntry = ActiveWorkbook.Name
+    On Error GoTo VGDImportSplit_Err
+
+    fileBytes = ReadFileBytes(path)
+    axesData = CFB_ReadStream(fileBytes, "VGDataAxes")
+    spaceData = CFB_ReadStream(fileBytes, "VGSpaceAxes")
+    yData = CFB_ReadStream(fileBytes, "VGData")
+
+    npts = CLng(CFB_U32(axesData, 20))
+    If npts < 1 Then
+        Err.Raise vbObjectError + 30, "VGD_ImportSplit", "Could not determine the number of data points from VGDataAxes."
+    End If
+
+    startKE = BytesToDoubleLE(spaceData, 30)
+    stepKE = BytesToDoubleLE(spaceData, 38)
+
+    baseName = path
+    slashPos = InStrRev(baseName, backSlash)
+    If slashPos > 0 Then
+        destFolder = mid$(baseName, 1, slashPos)
+        baseName = mid$(baseName, slashPos + 1)
+    Else
+        destFolder = ""
+    End If
+    dotPos = InStrRev(baseName, ".")
+    If dotPos > 0 Then baseName = mid$(baseName, 1, dotPos - 1)
+
+    wbFullPath = destFolder & baseName & ".xlsx"
+
+    Workbooks.Add
+    If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
+    Application.DisplayAlerts = False
+    ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Application.DisplayAlerts = True
+
+    Cells(1, 1).Value = "KE/eV"
+    Cells(1, 2).Value = "Imported from " & baseName & ".VGD (Avantage)"
+
+    Dim outArr() As Variant
+    ReDim outArr(1 To npts, 1 To 2)
+    For n = 1 To npts
+        outArr(n, 1) = startKE + (n - 1) * stepKE
+        outArr(n, 2) = BytesToDoubleLE(yData, (n - 1) * 8)
+    Next n
+    Range(Cells(2, 1), Cells(1 + npts, 2)).Value = outArr
+
+    Application.DisplayAlerts = False
+    ActiveWorkbook.Save
+    Workbooks(ActiveWorkbook.Name).Close SaveChanges:=False
+    Application.DisplayAlerts = True
+
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Exit Sub
+
+VGDImportSplit_Err:
+    MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .vgd import"
+    On Error Resume Next
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    On Error GoTo 0
+End Sub
+
+Sub VMS_ImportSplit(ByVal path As String)
+' MultiPak VAMAS text exports (.vms/.iso) ARE just plain text (ISO 14976 -
+' one field per line), but neither extension is a document type Mac Excel
+' recognizes, so they hit the exact fallback already documented at this
+' Sub's own call site in debugAll: an unrecognized format falling through to
+' Workbooks.Open pops Excel's own native file-open/converter prompt instead
+' of silently importing the text - the "one more selection dialogue" (this
+' one filtered to text-ish files, since that's what Excel's own fallback
+' panel shows for content it can't otherwise identify) reported appearing
+' AFTER the file was already chosen in Select_File_Or_Files_Mac's own
+' picker. Sidestep Workbooks.Open entirely for .vms/.iso, the same way
+' SPE_ImportSplit/VGD_ImportSplit already do for .spe/.vgd - but far more
+' simply here, since there is no binary layout to decode: just read the
+' file's lines directly into a fresh sheet's column A with ordinary VBA
+' line-based I/O, reproducing exactly the "one line per row" shape Excel's
+' own native text-file Open would have produced. LoadVAMAS (reached via the
+' normal CLAM2 pipeline below, same as for any manually-opened VAMAS text
+' file on Windows) does all the actual VAMAS parsing and its own multi-
+' region sheet splitting from there - nothing VAMAS-specific is duplicated
+' in this Sub.
+    Dim fileNum As Integer, oneLine As String, rowIdx As Long
+    Dim baseName As String, slashPos As Long, dotPos As Long, destFolder As String, wbFullPath As String
+    Dim sheetNameNew As String, wbNameOnEntry As String
+    Dim lineBuf() As Variant, bufCap As Long, li As Long, outArr() As Variant
+
+    wbNameOnEntry = ""
+    If Not ActiveWorkbook Is Nothing Then wbNameOnEntry = ActiveWorkbook.Name
+    On Error GoTo VMSImportSplit_Err
+
+    baseName = path
+    slashPos = InStrRev(baseName, backSlash)
+    If slashPos > 0 Then
+        destFolder = mid$(baseName, 1, slashPos)
+        baseName = mid$(baseName, slashPos + 1)
+    Else
+        destFolder = ""
+    End If
+    dotPos = InStrRev(baseName, ".")
+    If dotPos > 0 Then baseName = mid$(baseName, 1, dotPos - 1)
+
+    sheetNameNew = baseName
+    If Len(sheetNameNew) > 31 Then sheetNameNew = mid$(sheetNameNew, 1, 31)
+
+    Workbooks.Add
+    ActiveSheet.Name = sheetNameNew
+
+    ' v9.07: same Line Input splitting as before (so every line lands in the
+    ' same row as it always did), but buffered and written to column A in ONE
+    ' Range.Value transfer instead of one cell write per line - a VAMAS file
+    ' is thousands of lines, and each single-cell write is a slow round trip
+    ' on Mac Excel. Excel parses each string exactly as a per-cell write does.
+    fileNum = FreeFile
+    Open path For Input As #fileNum
+    rowIdx = 0
+    bufCap = 4096
+    ReDim lineBuf(1 To bufCap)
+    Do While Not EOF(fileNum)
+        Line Input #fileNum, oneLine
+        oneLine = Replace(Replace(oneLine, vbCr, ""), vbLf, "")    ' v9.08: CR+LF files read on Mac
+        rowIdx = rowIdx + 1
+        If rowIdx > bufCap Then
+            bufCap = bufCap * 2
+            ReDim Preserve lineBuf(1 To bufCap)
+        End If
+        lineBuf(rowIdx) = oneLine
+    Loop
+    Close #fileNum
+    If rowIdx > 0 Then
+        ReDim outArr(1 To rowIdx, 1 To 1)
+        For li = 1 To rowIdx
+            outArr(li, 1) = lineBuf(li)
+        Next li
+        Range(Cells(1, 1), Cells(rowIdx, 1)).Value = outArr
+    End If
+    Erase lineBuf
+
+    ' Give the workbook a real saved path/name BEFORE Call CLAM2 - a brand
+    ' new Workbooks.Add'd workbook has no Path yet, and SheetNameAnalysis's
+    ' own "If Len(ActiveWorkbook.Path) < 2" check falls through to
+    ' Application.Dialogs(xlDialogSaveAs).Show otherwise: a second,
+    ' different interactive dialog blocking unattended batch use, distinct
+    ' from (but just as disruptive as) the Workbooks.Open fallback prompt
+    ' this whole Sub exists to avoid in the first place.
+    If Len(baseName) > 25 Then baseName = mid$(baseName, 1, 25)
+    wbFullPath = destFolder & baseName & ".xlsx"
+    If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
+    Application.DisplayAlerts = False
+    ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Application.DisplayAlerts = True
+
+    ' v9.07: local trap around CLAM2 only (same reason as SPE_WriteOneRegion's
+    ' CLAM2Err) - an analysis error in this file used to jump straight to
+    ' VMSImportSplit_Err, leaving this workbook open and unsaved and
+    ' testMacro stuck at "debug" for the next file in the batch.
+    On Error GoTo VMS_CLAM2Err
+    testMacro = "debug"
+    Call CLAM2
+    testMacro = vbNullString
+    GoTo VMS_SaveAndClose
+
+VMS_CLAM2Err:
+    MsgBox """" & baseName & """ could not be fully analyzed: " & Err.Description & " (Err.Number=" & Err.Number & ")" & vbCrLf & "The raw data was still saved to """ & wbFullPath & """; the remaining files will continue to be processed.", vbExclamation, "debugAll: .vms import"
+    testMacro = vbNullString
+    Resume VMS_SaveAndClose
+
+VMS_SaveAndClose:
+    On Error GoTo VMSImportSplit_Err
+    Application.DisplayAlerts = False
+    If WorkbookOpen(mid$(wbFullPath, InStrRev(wbFullPath, backSlash) + 1)) Then
+        Workbooks(mid$(wbFullPath, InStrRev(wbFullPath, backSlash) + 1)).Close SaveChanges:=True
+    End If
+    Application.DisplayAlerts = True
+
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Exit Sub
+
+VMSImportSplit_Err:
+    MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .vms import"
+    On Error Resume Next
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    On Error GoTo 0
+End Sub
+
+Sub ImportSPE()
+' Converts one or more PHI MultiPak .spe files into genuine VAMAS
+' (ISO 14976) text, loaded straight into a new worksheet, then hands off to
+' the exact same Call CLAM2 -> SheetNameAnalysis -> TargetDataAnalysis ->
+' LoadVAMAS path a real, manually-opened .vms file already goes through -
+' no separate/duplicate VAMAS parsing logic is added here.
+'
+' .spe itself is a documented-enough, self-contained ASCII-header format (a
+' "SOFH"..."EOFH" block of "Key: value" lines, including this region's own
+' photon energy and BE window) followed by a binary Y-intensity array per
+' region (float64 big-endian if the header says "Platform: UNIX", float32
+' little-endian if "Platform: PC"). Both the header field layout and the
+' binary array's exact byte offsets (region-header size, and whether a
+' trailer separates regions) were reverse-engineered and validated against
+' 6 real sample files by decoding real, recognizable XPS peak shapes, then
+' cross-checked field-for-field against real MultiPak-exported .vms files
+' for the same spectra (matching on every field LoadVAMAS actually reads,
+' after correcting two byte-offset mistakes that first-pass "the spectrum
+' still looks plausible" smoothness checks alone had missed).
+    Dim OpenFileName As Variant, target As Variant
+    Dim wbName As String
+
+    ' backSlash is only ever set as a side effect of CLAM2 having run first
+    ' (see CLAM2's own Application.OperatingSystem check) - initialize it
+    ' here too so this Sub works even if called before CLAM2 ever runs.
+    If Len(backSlash) = 0 Then
+        If Application.OperatingSystem Like "*Mac*" Then
+            backSlash = "/"
+        Else
+            backSlash = "\"
+        End If
+    End If
+
+    If backSlash = "/" Then
+        OpenFileName = Select_File_Or_Files_Mac("spe")
+    Else
+        If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
+            ChDrive mid$(ActiveWorkbook.Path, 1, 1)
+            ChDir ActiveWorkbook.Path
+        End If
+        OpenFileName = Application.GetOpenFilename(FileFilter:="PHI MultiPak SPE Files (*.spe;*.SPE), *.spe;*.SPE", Title:="Please select file(s)", MultiSelect:=True)
+    End If
+    ' Same MultiSelect single-file quirk documented elsewhere in this file:
+    ' picking exactly one file can return a bare String instead of a
+    ' 1-element array.
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+    If Not IsArray(OpenFileName) Then Call RestoreAppState: Exit Sub
+    If UBound(OpenFileName) < 0 Then Call RestoreAppState: Exit Sub
+
+    wbName = ActiveWorkbook.Name
+
+    For Each target In OpenFileName
+        ' TEMPORARY DIAGNOSTIC: error trap disabled so an "Overflow" (or any
+        ' other) error raised inside ImportSPE_OneFile/CLAM2 surfaces as
+        ' VBA's own native runtime-error dialog (with a "Debug" button that
+        ' highlights the exact failing line), instead of being swallowed
+        ' into the generic MsgBox below. Re-enable the "On Error GoTo
+        ' SkipSPEFile" line once the failing line has been identified.
+        'On Error GoTo SkipSPEFile
+        Call ImportSPE_OneFile(CStr(target))
+SkipSPEFile:
+        If Err.Number <> 0 Then
+            MsgBox "Could not import """ & target & """: " & Err.Description, vbExclamation, "ImportSPE"
+            Err.Clear
+        End If
+    Next target
+
+    If WorkbookOpen(wbName) Then Workbooks(wbName).Activate
+End Sub
+
+Sub ImportSPE_OneFile(ByVal path As String)
+    Dim fileBytes() As Byte, eofhPos As Long, tailStart As Long
+    Dim headerText As String, headerLines() As String
+    Dim noRegIdx As Long, noReg As Long
+    Dim i As Long, colonPos As Long, lineKey As String, gotRegions As Long, r As Long
+    Dim regionLines() As String
+
+    fileBytes = ReadFileBytes(path)
+
+    eofhPos = FindBytes4(fileBytes, 69, 79, 70, 72, 1)   ' "EOFH"
+    If eofhPos = 0 Then
+        Err.Raise vbObjectError + 20, "ImportSPE_OneFile", "Could not find the EOFH marker - not a recognized PHI MultiPak .spe file."
+    End If
+
+    headerText = BytesToAsciiString(fileBytes, 1, eofhPos - 1)
+    headerLines = SplitLinesSafe(headerText)
+
+    tailStart = eofhPos + 4
+    Do While tailStart <= UBound(fileBytes) And (fileBytes(tailStart) = 13 Or fileBytes(tailStart) = 10)
+        tailStart = tailStart + 1
+    Loop
+
+    noRegIdx = SPE_FindLastNoSpectralRegIdx(headerLines)
+    If noRegIdx = -1 Then
+        Err.Raise vbObjectError + 21, "ImportSPE_OneFile", "No 'NoSpectralReg:' field found in the .spe header."
+    End If
+    noReg = CLng(Trim$(mid$(headerLines(noRegIdx), InStr(headerLines(noRegIdx), ":") + 1)))
+    If noReg < 1 Then
+        Err.Raise vbObjectError + 22, "ImportSPE_OneFile", "This .spe file declares zero spectral regions."
+    End If
+
+    ReDim regionLines(1 To noReg)
+    gotRegions = 0
+    For i = noRegIdx + 1 To UBound(headerLines)
+        If gotRegions >= noReg Then Exit For
+        colonPos = InStr(headerLines(i), ":")
+        If colonPos > 0 Then
+            lineKey = Trim$(mid$(headerLines(i), 1, colonPos - 1))
+            If StrComp(lineKey, "SpectralRegDef", vbTextCompare) = 0 Then
+                gotRegions = gotRegions + 1
+                regionLines(gotRegions) = Trim$(mid$(headerLines(i), colonPos + 1))
+            End If
+        End If
+    Next i
+    If gotRegions < noReg Then
+        Err.Raise vbObjectError + 23, "ImportSPE_OneFile", "Expected " & noReg & " 'SpectralRegDef:' lines but only found " & gotRegions & "."
+    End If
+
+    ' Per-region scalar fields, parsed from "SpectralRegDef: idx flag Name
+    ' AtomicNum Npts Step Start1 Stop1 Start2 Stop2 Sensitivity PassEnergy Mode"
+    Dim regName() As String, regAtomicNum() As Long, regNpts() As Long
+    Dim regStep() As Double, regStart() As Double, regSens() As Double, regPassEnergy() As Double
+    Dim toks As Variant
+    ReDim regName(1 To noReg): ReDim regAtomicNum(1 To noReg): ReDim regNpts(1 To noReg)
+    ReDim regStep(1 To noReg): ReDim regStart(1 To noReg): ReDim regSens(1 To noReg): ReDim regPassEnergy(1 To noReg)
+    For r = 1 To noReg
+        toks = TokenizeWS(regionLines(r))
+        regName(r) = toks(2)
+        regAtomicNum(r) = CLng(toks(3))
+        regNpts(r) = CLng(toks(4))
+        regStep(r) = CDbl(toks(5))
+        regStart(r) = CDbl(toks(6))
+        regSens(r) = CDbl(toks(10))
+        regPassEnergy(r) = CDbl(toks(11))
+    Next r
+
+    Dim platform As String, isPC As Boolean
+    platform = SPE_LastValue(headerLines, "Platform", "PC")
+    isPC = (StrComp(platform, "PC", vbTextCompare) <> 0) = False   ' isPC = True iff platform = "PC"
+
+    ' Region-header size and inter-region gap, in bytes - reverse-engineered
+    ' and confirmed against real .vms exports of 6 sample files (2 platform
+    ' variants, 1/2/3-region files, narrow + wide-survey regions):
+    '   PC (float32, little-endian): header = 16 + 96*NoSpectralReg, then
+    '     every region's data is back-to-back with NO trailer in between.
+    '   UNIX (float64, big-endian, an older/simpler export variant): header
+    '     = 104*NoSpectralReg, with a 4-byte trailer after each region.
+    Dim headerLen As Long, elemSize As Long, interTrailer As Long
+    If isPC Then
+        headerLen = 16 + 96 * noReg
+        elemSize = 4
+        interTrailer = 0
+    Else
+        headerLen = 104 * noReg
+        elemSize = 8
+        interTrailer = 4
+    End If
+
+    ' ---- metadata used only for cosmetic/free-text VAMAS fields ----
+    Dim xraySrc As String, peVal As Double, srcElement As String, srcMode As String, xToks As Variant
+    Dim xrayPower As Double, beamDia As Double, srcAngle As Double, wfVal As Double
+    Dim analyserMode As String, instrument As String, operatorName As String
+    Dim intensityCal As String, icToks As Variant
+    Dim platenLines As Variant, platen1 As String, platen2 As String
+    Dim acqDate As String, dToks As Variant, yearStr As String, monthStr As String, dayStr As String
+
+    xraySrc = SPE_LastValue(headerLines, "XraySource", "Al 1486.6 mono")
+    peVal = SPE_ExtractFirstNumber(xraySrc, 1486.6)
+    xToks = TokenizeWS(xraySrc)
+    srcElement = xToks(0)
+    srcMode = xToks(UBound(xToks))
+    xrayPower = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "XrayPower", "0"), 0)
+    beamDia = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "XrayBeamDiameter", "0"), 0)
+    srcAngle = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "SourceAnalyserAngle", "0"), 0)
+    wfVal = SPE_ExtractFirstNumber(SPE_LastValue(headerLines, "AnalyserWorkFcn", "4.0"), 4#)
+    analyserMode = SPE_LastValue(headerLines, "AnalyserMode", "FAT")
+    instrument = SPE_LastValue(headerLines, "InstrumentModel", "PHI Instrument")
+    operatorName = SPE_LastValue(headerLines, "Operator", "")
+    icToks = TokenizeWS(SPE_LastValue(headerLines, "IntensityCalCoeff", "50.000 0.371"))
+    If UBound(icToks) >= 1 Then
+        intensityCal = CStr(CDbl(icToks(0))) & " " & CStr(CDbl(icToks(1)))
+    Else
+        intensityCal = "50 0.371"
+    End If
+    platenLines = SPE_AllValues(headerLines, "PlatenDesc")
+    platen1 = ""
+    If UBound(platenLines) >= 0 Then platen1 = platenLines(0)
+    platen2 = platen1   ' matches observed real-export behavior: 2nd line repeats the 1st when present, blank otherwise
+
+    acqDate = SPE_LastValue(headerLines, "AcqFileDate", SPE_LastValue(headerLines, "FileDate", ""))
+    dToks = Split(Trim$(acqDate), " ")
+    yearStr = "": monthStr = "": dayStr = ""
+    If UBound(dToks) >= 2 Then
+        yearStr = dToks(0): monthStr = dToks(1): dayStr = dToks(2)
+    End If
+
+    ' ---- assemble the VAMAS text as a (rows x 1) Variant array ----
+    Dim totalLines As Long, sumNpts As Long
+    sumNpts = 0
+    For r = 1 To noReg: sumNpts = sumNpts + regNpts(r): Next r
+    totalLines = 20 + 50 * noReg + sumNpts   ' 18-line file header + 2 trailer lines + 50 fixed lines/region
+
+    Dim vmsArr() As Variant, rowIdx As Long
+    ReDim vmsArr(1 To totalLines, 1 To 1)
+    rowIdx = 1
+
+    Dim expIdField As String
+    If Len(yearStr) > 0 And isPC Then
+        ' Real PC-platform exports use a YYYYMMDD "experiment ID"; the older
+        ' UNIX-platform sample kept this field blank even though it also had
+        ' a usable date, so this is gated on platform to match both.
+        expIdField = yearStr & Format(Val(monthStr), "00") & Format(Val(dayStr), "00") & " "
+    Else
+        expIdField = " "
+    End If
+
+    vmsArr(1, 1) = "VAMAS Surface Chemical Analysis Standard Data Transfer Format 1988 May 4"
+    vmsArr(2, 1) = "Ulvac-Phi,Inc."
+    vmsArr(3, 1) = instrument & " "
+    vmsArr(4, 1) = IIf(Len(operatorName) > 0, operatorName & " ", " ")
+    vmsArr(5, 1) = expIdField
+    vmsArr(6, 1) = 3
+    vmsArr(7, 1) = "exported from PHI-MultiPak"
+    vmsArr(8, 1) = IIf(Len(platen1) > 0, platen1 & " ", " ")
+    vmsArr(9, 1) = IIf(Len(platen2) > 0, platen2 & " ", " ")
+    vmsArr(10, 1) = "NORM"
+    vmsArr(11, 1) = "REGULAR"
+    vmsArr(12, 1) = noReg & " "
+    vmsArr(13, 1) = 0: vmsArr(14, 1) = 0: vmsArr(15, 1) = 0: vmsArr(16, 1) = 0: vmsArr(17, 1) = 0
+    vmsArr(18, 1) = noReg & " "
+    rowIdx = 19
+
+    Dim pos As Long, n As Long, yVal As Double, species As String, transition As String
+    Dim m As String, ci As Long
+    Dim minRow As Long, maxRow As Long, minV As Double, maxV As Double
+    pos = tailStart + headerLen   ' 1-based VBA index of region 1's first data byte
+    For r = 1 To noReg
+        vmsArr(rowIdx, 1) = "Block No." & r & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "Sample ID : 1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = yearStr & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = monthStr & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = dayStr & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 2: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "IntensityCalCoeff: " & intensityCal & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "XPS": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = srcElement & " " & srcMode: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = peVal: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = xrayPower: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = beamDia: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = beamDia: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 90: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = analyserMode: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = regPassEnergy(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 5: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = wfVal: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 200: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 200: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = srcAngle: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 270: rowIdx = rowIdx + 1
+
+        If regAtomicNum(r) = 111 Then   ' 111 is the sentinel for a wide "Survey" region
+            species = "Sur": transition = ""
+        Else
+            m = regName(r)
+            species = ""
+            ci = 1
+            Do While ci <= Len(m) And mid$(m, ci, 1) Like "[A-Za-z]"
+                ci = ci + 1
+            Loop
+            species = mid$(m, 1, ci - 1)
+            transition = mid$(m, ci)
+        End If
+        vmsArr(rowIdx, 1) = species: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = transition: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "Binding Energy": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "eV": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = regStart(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = regStep(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "Intensity": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "c/s": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "pulse counting": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = regSens(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 25: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 90: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = -0.002: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = regNpts(r): rowIdx = rowIdx + 1
+
+        minRow = rowIdx: rowIdx = rowIdx + 1   ' min/max ordinate placeholders, filled in after the data loop
+        maxRow = rowIdx: rowIdx = rowIdx + 1
+
+        minV = 0: maxV = 0
+        For n = 1 To regNpts(r)
+            If isPC Then
+                yVal = BytesToSingleLE(fileBytes, pos - 1 + (n - 1) * elemSize)
+            Else
+                yVal = BytesToDoubleBE(fileBytes, pos - 1 + (n - 1) * elemSize)
+            End If
+            vmsArr(rowIdx, 1) = yVal
+            rowIdx = rowIdx + 1
+            If n = 1 Then
+                minV = yVal: maxV = yVal
+            Else
+                If yVal < minV Then minV = yVal
+                If yVal > maxV Then maxV = yVal
+            End If
+        Next n
+        vmsArr(minRow, 1) = minV
+        vmsArr(maxRow, 1) = maxV
+
+        pos = pos + regNpts(r) * elemSize
+        If r < noReg Then pos = pos + interTrailer
+    Next r
+
+    vmsArr(rowIdx, 1) = "end of experiment": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = ""
+
+    Dim baseName As String, slashPos As Long, dotPos As Long
+    baseName = path
+    slashPos = InStrRev(baseName, backSlash)
+    If slashPos > 0 Then baseName = mid$(baseName, slashPos + 1)
+    dotPos = InStrRev(baseName, ".")
+    If dotPos > 0 Then baseName = mid$(baseName, 1, dotPos - 1)
+    If Len(baseName) > 25 Then baseName = mid$(baseName, 1, 25)
+
+    Dim sheetNameNew As String
+    sheetNameNew = "Vamas_" & baseName
+    If ExistSheet(sheetNameNew) Then
+        Application.DisplayAlerts = False
+        Worksheets(sheetNameNew).Delete
+        Application.DisplayAlerts = True
+    End If
+    Worksheets.Add().Name = sheetNameNew
+    Worksheets(sheetNameNew).Activate
+    Range(Cells(1, 1), Cells(totalLines, 1)).Value = vmsArr
+
+    testMacro = vbNullString
+    Call CLAM2
+End Sub
+
+Sub ImportVGD()
+' Converts one or more Thermo Avantage .vgd files directly into this
+' codebase's native raw-KE worksheet format (Cells(1,1)="KE/eV", energy in
+' column A, intensity in column B from row 2) - the same shape TargetData-
+' Analysis's "E/eV" dispatch (-> KeBL) already reads for any manually
+' entered/imported spectrum, so the normal analysis macro can just be run
+' on the resulting sheet afterward exactly as it would on hand-typed data.
+'
+' Unlike .spe, a .vgd snapshot does not carry the photon energy or work
+' function used to acquire it (those live only in the separate, not-
+' provided, Avantage "Experiment.VGX" project file) - so this deliberately
+' does NOT attempt to build a VAMAS block (which needs that energy) and
+' instead leaves photon energy to be entered the same way this pipeline
+' already asks for it on any other raw KE import (KeBL's own InputBox).
+'
+' .vgd itself is an MS-CFB ("OLE2") container; see CFB_ReadStream above for
+' the reader. The three streams used here (VGDataAxes for point count,
+' VGSpaceAxes for start/step kinetic energy, VGData for the Y-intensity
+' array) were reverse-engineered and cross-validated across 7 real sample
+' files - point count and Y-values by directly decoding recognizable peak
+' shapes, and the KE start/step fields by checking that the implied photon
+' energy (from each region's own known BE line position) came out
+' consistent across all 7 spectra, which a synchrotron beamline experiment
+' run at one fixed photon energy should - and did.
+    Dim OpenFileName As Variant, target As Variant
+    Dim wbName As String
+
+    ' backSlash is only ever set as a side effect of CLAM2 having run first
+    ' (see CLAM2's own Application.OperatingSystem check) - initialize it
+    ' here too so this Sub works even if called before CLAM2 ever runs.
+    If Len(backSlash) = 0 Then
+        If Application.OperatingSystem Like "*Mac*" Then
+            backSlash = "/"
+        Else
+            backSlash = "\"
+        End If
+    End If
+
+    If backSlash = "/" Then
+        OpenFileName = Select_File_Or_Files_Mac("vgd")
+    Else
+        If mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
+            ChDrive mid$(ActiveWorkbook.Path, 1, 1)
+            ChDir ActiveWorkbook.Path
+        End If
+        OpenFileName = Application.GetOpenFilename(FileFilter:="Avantage VGD Files (*.vgd;*.VGD), *.vgd;*.VGD", Title:="Please select file(s)", MultiSelect:=True)
+    End If
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+    If Not IsArray(OpenFileName) Then Call RestoreAppState: Exit Sub
+    If UBound(OpenFileName) < 0 Then Call RestoreAppState: Exit Sub
+
+    wbName = ActiveWorkbook.Name
+
+    For Each target In OpenFileName
+        On Error GoTo SkipVGDFile
+        Call ImportVGD_OneFile(CStr(target))
+SkipVGDFile:
+        If Err.Number <> 0 Then
+            MsgBox "Could not import """ & target & """: " & Err.Description, vbExclamation, "ImportVGD"
+            Err.Clear
+        End If
+    Next target
+
+    If WorkbookOpen(wbName) Then Workbooks(wbName).Activate
+    MsgBox "VGD import complete. Run the normal analysis macro on each new sheet to continue - you'll be prompted for photon energy the same as any other manually imported KE data.", vbInformation
+End Sub
+
+Sub ImportVGD_OneFile(ByVal path As String)
+    Dim fileBytes() As Byte, axesData() As Byte, spaceData() As Byte, yData() As Byte
+    Dim npts As Long, startKE As Double, stepKE As Double
+    Dim n As Long
+
+    fileBytes = ReadFileBytes(path)
+    axesData = CFB_ReadStream(fileBytes, "VGDataAxes")
+    spaceData = CFB_ReadStream(fileBytes, "VGSpaceAxes")
+    yData = CFB_ReadStream(fileBytes, "VGData")
+
+    ' VGDataAxes: 6 x int32 LE = [flag, 1, startIndex, endIndex, 1, npts]
+    npts = CLng(CFB_U32(axesData, 20))
+    If npts < 1 Then
+        Err.Raise vbObjectError + 30, "ImportVGD_OneFile", "Could not determine the number of data points from VGDataAxes."
+    End If
+
+    ' VGSpaceAxes: start-KE (float64 LE) at byte offset 30, step-KE at 38
+    startKE = BytesToDoubleLE(spaceData, 30)
+    stepKE = BytesToDoubleLE(spaceData, 38)
+
+    Dim baseName As String, slashPos As Long, dotPos As Long
+    baseName = path
+    slashPos = InStrRev(baseName, backSlash)
+    If slashPos > 0 Then baseName = mid$(baseName, slashPos + 1)
+    dotPos = InStrRev(baseName, ".")
+    If dotPos > 0 Then baseName = mid$(baseName, 1, dotPos - 1)
+
+    Dim sheetNameNew As String
+    sheetNameNew = baseName
+    If Len(sheetNameNew) > 25 Then sheetNameNew = mid$(sheetNameNew, 1, 25)
+    If ExistSheet(sheetNameNew) Then
+        Application.DisplayAlerts = False
+        Worksheets(sheetNameNew).Delete
+        Application.DisplayAlerts = True
+    End If
+    Worksheets.Add().Name = sheetNameNew
+    Worksheets(sheetNameNew).Activate
+
+    Cells(1, 1).Value = "KE/eV"
+    Cells(1, 2).Value = "Imported from " & baseName & ".VGD (Avantage)"
+
+    Dim outArr() As Variant
+    ReDim outArr(1 To npts, 1 To 2)
+    For n = 1 To npts
+        outArr(n, 1) = startKE + (n - 1) * stepKE
+        outArr(n, 2) = BytesToDoubleLE(yData, (n - 1) * 8)
+    Next n
+    Range(Cells(2, 1), Cells(1 + npts, 2)).Value = outArr
+End Sub
+
+' ---- SPECS SpecsLab Prodigy ".xy" import (added in v9.07) -----------------
+' SpecsLab Prodigy's ASCII ".xy" export is a plain-text format: "# Key: value"
+' comment lines describing each region (Region, Analysis Method, Excitation
+' Energy, Pass Energy, Eff. Workfunction, Values/Curve, ...), a
+' "# Cycle: c, Curve: k[, Scan: s]" line, then one "energy  intensity" pair
+' per line, blocks separated by blank lines. A file-level "# Energy Axis:"
+' line says whether the energy column is kinetic or binding energy (Prodigy's
+' default is kinetic energy when that line is absent).
+'
+' Same approach as ImportSPE: each region is converted into genuine VAMAS
+' (ISO 14976) text using exactly the block template ImportSPE_OneFile/
+' SPE_WriteOneRegion already validated against LoadVAMAS, then handed to the
+' normal CLAM2 -> SheetNameAnalysis -> TargetDataAnalysis -> LoadVAMAS
+' pipeline - no separate analysis path, and the photon energy is carried in
+' the VAMAS block, so batch runs need no photon-energy prompt.
+'
+' Energy-axis handling:
+'  - XPS data exported on a kinetic-energy axis is written as binding energy
+'    using Prodigy's own relation BE = hv - KE - (Eff. Workfunction), so the
+'    BE scale matches what Prodigy itself displays for the same spectrum.
+'  - UPS data (Analysis Method contains "UPS", or hv < 100 eV) and AES data
+'    are kept on their native kinetic-energy axis, since the UPS analyses in
+'    this code (secondary-electron cutoff, Fermi edge) work from KE.
+'  - Data already exported on a binding-energy axis is written as is.
+' Repeated blocks of the same region and cycle (Prodigy's "separate scans"
+' export) are averaged point by point (correct for counts/s data); a
+' different cycle number starts a new region, labelled "<region>_c<cycle>".
+
+Function XY_ReadFileText(ByVal path As String) As String
+' Whole-file read as a Byte array (ReadFileBytes, the same route the .spe
+' importer uses), converted one byte per character. v9.07 fix: the first
+' version did "Get #f, 1, <String>", which on Mac Excel does not map one file
+' byte to one character, so no line was ever recognized and every .xy file
+' failed with "No energy/intensity data blocks were found".
+' A UTF-8 byte-order mark is skipped; a UTF-16LE file (FF FE BOM) is read by
+' taking the low byte of each 2-byte character (Prodigy writes plain ASCII).
+    Dim b() As Byte, n As Long, i As Long, k As Long, i0 As Long, stp As Long, s As String
+    b = ReadFileBytes(path)
+    On Error Resume Next
+    n = UBound(b)                       ' an empty file gives an unallocated array
+    If Err.Number <> 0 Then n = 0
+    On Error GoTo 0
+    If n = 0 Then Exit Function
+    i0 = 1: stp = 1
+    If n >= 3 Then
+        If b(1) = &HEF And b(2) = &HBB And b(3) = &HBF Then i0 = 4
+    End If
+    If n >= 2 Then
+        If b(1) = &HFF And b(2) = &HFE Then i0 = 3: stp = 2
+    End If
+    If i0 > n Then Exit Function
+    s = Space$((n - i0) \ stp + 1)
+    k = 0
+    For i = i0 To n Step stp
+        k = k + 1
+        If b(i) <> 0 Then Mid$(s, k, 1) = Chr$(b(i))
+    Next i
+    XY_ReadFileText = Left$(s, k)
+End Function
+
+Function XY_HeaderValue(ByVal s As String, ByVal key As String, ByRef v As String) As Boolean
+' If comment line s is "# <key>: <value>" (key compared case-insensitively),
+' returns True and puts the trimmed value in v.
+    Dim t As String, colonPos As Long
+    t = Trim$(s)
+    If Left$(t, 1) <> "#" Then Exit Function
+    t = Trim$(mid$(t, 2))
+    colonPos = InStr(t, ":")
+    If colonPos = 0 Then Exit Function
+    If StrComp(Trim$(Left$(t, colonPos - 1)), key, vbTextCompare) <> 0 Then Exit Function
+    v = Trim$(mid$(t, colonPos + 1))
+    XY_HeaderValue = True
+End Function
+
+Function XY_CleanLine(ByVal s As String) As String
+' v9.07: tabs, stray CR/LF, NUL and non-breaking spaces -> plain spaces, so the
+' data-line test and the number split work whatever whitespace the export used.
+    s = Replace(s, vbTab, " ")
+    s = Replace(s, vbCr, " ")
+    s = Replace(s, vbLf, " ")
+    s = Replace(s, Chr$(0), " ")
+    s = Replace(s, Chr$(160), " ")
+    XY_CleanLine = s
+End Function
+
+Function XY_IsDataLine(ByVal s As String) As Boolean
+    Dim c As String
+    c = Left$(LTrim$(XY_CleanLine(s)), 1)
+    XY_IsDataLine = (Len(c) = 1 And InStr("0123456789+-.", c) > 0)
+End Function
+
+Function XY_SafeLabel(ByVal s As String) As String
+' Region names in Prodigy are free text - strip control characters, spaces
+' and every character Excel rejects in a sheet name or either OS rejects in
+' a file name, so the label is safe for both.
+    Dim i As Long, ch As String, result As String
+    s = VAMAS_CleanLabel(s)
+    For i = 1 To Len(s)
+        ch = mid$(s, i, 1)
+        If InStr(" /\:*?""<>|[]", ch) = 0 Then result = result & ch
+    Next i
+    If Len(result) = 0 Then result = "Region"
+    XY_SafeLabel = result
+End Function
+
+Sub XY_SplitLabel(ByVal label As String, ByRef species As String, ByRef transition As String)
+' Same species/transition split as ImportSPE ("C1s" -> "C" + "1s"), with a
+' survey/wide region mapped to "Sur" as ImportSPE does for its survey sentinel.
+    Dim ci As Long, lc As String
+    lc = LCase$(label)
+    If Left$(lc, 3) = "sur" Or Left$(lc, 4) = "wide" Or Left$(lc, 8) = "overview" Then
+        species = "Sur": transition = ""
+        Exit Sub
+    End If
+    ci = 1
+    Do While ci <= Len(label) And mid$(label, ci, 1) Like "[A-Za-z]"
+        ci = ci + 1
+    Loop
+    species = mid$(label, 1, ci - 1)
+    transition = mid$(label, ci)
+    If Len(species) = 0 Then species = label: transition = ""
+End Sub
+
+Sub XY_ParseFile(ByVal path As String, ByRef info As T_XYInfo)
+    Dim lines As Variant, i As Long, s As String, v As String, toks As Variant
+    Dim axisBE As Boolean, curName As String, curTech As String, curHv As Double, curPass As Double, curWF As Double
+    Dim curCycle As Long, prevKey As String, key As String
+    Dim eArr() As Double, yArr() As Double, nPts As Long, cap As Long
+    Dim r As Long, n As Long, sumY() As Double, isUPS As Boolean, isAES As Boolean, stepE As Double
+
+    Dim txtXY As String, nCommentXY As Long, firstDataXY As String, diagXY As String, ci As Long
+    txtXY = XY_ReadFileText(path)
+    ' v9.07: own line split. SplitLinesSafe left an empty line between every
+    ' CRLF line on Mac Excel (778 lines for a 390-line file), and an empty line
+    ' ends a data block, so every block stopped after one point. CR is removed
+    ' when the file has LF line ends; a CR-only file has CR turned into LF.
+    If InStr(txtXY, Chr$(10)) > 0 Then
+        txtXY = Replace(txtXY, Chr$(13), "")
+    Else
+        txtXY = Replace(txtXY, Chr$(13), Chr$(10))
+    End If
+    lines = Split(txtXY, Chr$(10))
+    info.noReg = 0
+    ReDim info.regName(1 To 1): ReDim info.regTech(1 To 1): ReDim info.regHv(1 To 1)
+    ReDim info.regPass(1 To 1): ReDim info.regWF(1 To 1): ReDim info.regIsBE(1 To 1)
+    ReDim info.regStart(1 To 1): ReDim info.regStep(1 To 1): ReDim info.regNpts(1 To 1)
+    ReDim info.regNCurves(1 To 1): ReDim info.regY(1 To 1)
+
+    axisBE = False
+    curName = "Region": curTech = "XPS": curHv = 0: curPass = 0: curWF = 0: curCycle = 0
+    prevKey = ""
+
+    i = LBound(lines)
+    Do While i <= UBound(lines)
+        s = lines(i)
+        If XY_IsDataLine(s) Then
+            ' ---- one contiguous data block ----
+            cap = 256: nPts = 0
+            ReDim eArr(1 To cap): ReDim yArr(1 To cap)
+            Do While i <= UBound(lines)
+                If Not XY_IsDataLine(lines(i)) Then Exit Do
+                toks = TokenizeWS(XY_CleanLine(lines(i)))
+                If UBound(toks) >= 1 Then
+                    nPts = nPts + 1
+                    If nPts > cap Then
+                        cap = cap * 2
+                        ReDim Preserve eArr(1 To cap): ReDim Preserve yArr(1 To cap)
+                    End If
+                    eArr(nPts) = Val(toks(0))       ' Val: always "." decimal, independent of the OS locale
+                    yArr(nPts) = Val(toks(1))
+                End If
+                i = i + 1
+            Loop
+
+            If nPts >= 2 Then
+                key = curName & "|" & curCycle
+                r = info.noReg
+                If r > 0 And key = prevKey Then
+                    If info.regNpts(r) <> nPts Then r = 0   ' not a repeat of the same grid: new region
+                End If
+                If r > 0 And key = prevKey Then
+                    ' repeated scan/curve of the same region: accumulate for the average
+                    sumY = info.regY(r)
+                    For n = 1 To nPts
+                        sumY(n) = sumY(n) + yArr(n)
+                    Next n
+                    info.regY(r) = sumY
+                    info.regNCurves(r) = info.regNCurves(r) + 1
+                Else
+                    info.noReg = info.noReg + 1
+                    r = info.noReg
+                    If r > 1 Then
+                        ReDim Preserve info.regName(1 To r): ReDim Preserve info.regTech(1 To r): ReDim Preserve info.regHv(1 To r)
+                        ReDim Preserve info.regPass(1 To r): ReDim Preserve info.regWF(1 To r): ReDim Preserve info.regIsBE(1 To r)
+                        ReDim Preserve info.regStart(1 To r): ReDim Preserve info.regStep(1 To r): ReDim Preserve info.regNpts(1 To r)
+                        ReDim Preserve info.regNCurves(1 To r): ReDim Preserve info.regY(1 To r)
+                    End If
+                    info.regName(r) = curName
+                    If curCycle > 0 Then info.regName(r) = curName & "_c" & curCycle
+                    isUPS = (InStr(1, curTech, "UPS", vbTextCompare) > 0) Or (curHv > 0 And curHv < 100)
+                    isAES = (InStr(1, curTech, "AES", vbTextCompare) > 0)
+                    info.regTech(r) = IIf(isAES, "AES", IIf(isUPS, "UPS", "XPS"))
+                    info.regHv(r) = curHv
+                    info.regPass(r) = curPass
+                    info.regWF(r) = curWF
+                    info.regNpts(r) = nPts
+                    info.regNCurves(r) = 1
+                    ' step from the end points, not the first pair: the text
+                    ' export rounds each energy, so (E(n)-E(1))/(n-1) is the
+                    ' accurate regular-grid increment VAMAS needs.
+                    stepE = (eArr(nPts) - eArr(1)) / (nPts - 1)
+                    If axisBE Then
+                        info.regIsBE(r) = True
+                        info.regStart(r) = eArr(1)
+                        info.regStep(r) = stepE
+                    ElseIf isUPS Or isAES Or curHv <= 0 Then
+                        info.regIsBE(r) = False
+                        info.regStart(r) = eArr(1)
+                        info.regStep(r) = stepE
+                    Else
+                        info.regIsBE(r) = True
+                        info.regStart(r) = curHv - eArr(1) - curWF
+                        info.regStep(r) = -stepE
+                    End If
+                    ReDim sumY(1 To nPts)
+                    For n = 1 To nPts
+                        sumY(n) = yArr(n)
+                    Next n
+                    info.regY(r) = sumY
+                End If
+                prevKey = key
+            End If
+        Else
+            ' ---- comment / header line ----
+            If XY_HeaderValue(s, "Energy Axis", v) Then
+                axisBE = (InStr(1, v, "Binding", vbTextCompare) > 0)
+            ElseIf XY_HeaderValue(s, "Region", v) Then
+                curName = v: curCycle = 0: prevKey = ""
+            ElseIf XY_HeaderValue(s, "Analysis Method", v) Then
+                curTech = v
+            ElseIf XY_HeaderValue(s, "Excitation Energy", v) Then
+                curHv = Val(v)
+            ElseIf XY_HeaderValue(s, "Pass Energy", v) Then
+                curPass = Val(v)
+            ElseIf XY_HeaderValue(s, "Eff. Workfunction", v) Then
+                curWF = Val(v)
+            ElseIf XY_HeaderValue(s, "Analyzer", v) Then
+                info.analyzer = v
+            ElseIf XY_HeaderValue(s, "Source", v) Then
+                info.sourceName = v
+            ElseIf XY_HeaderValue(s, "Acquisition Date", v) Then
+                ' ISO "yyyy-mm-dd ..." only; other layouts leave the VAMAS date blank
+                If Len(info.yearStr) = 0 And mid$(v, 5, 1) = "-" And mid$(v, 8, 1) = "-" Then
+                    info.yearStr = Left$(v, 4): info.monthStr = mid$(v, 6, 2): info.dayStr = mid$(v, 9, 2)
+                End If
+            ElseIf InStr(1, s, "Cycle:", vbTextCompare) > 0 And Left$(Trim$(s), 1) = "#" Then
+                curCycle = CLng(Val(mid$(s, InStr(1, s, "Cycle:", vbTextCompare) + 6)))
+            End If
+            i = i + 1
+        End If
+    Loop
+
+    If info.noReg = 0 Then
+        ' v9.07: say what was actually read, so a failure can be diagnosed from
+        ' the message alone (file size vs characters read, lines, first
+        ' non-comment line with its character codes).
+        For i = LBound(lines) To UBound(lines)
+            If Left$(Trim$(lines(i)), 1) = "#" Then
+                nCommentXY = nCommentXY + 1
+            ElseIf Len(firstDataXY) = 0 And Len(Trim$(lines(i))) > 0 Then
+                firstDataXY = Left$(lines(i), 24)
+            End If
+        Next i
+        diagXY = ""
+        For ci = 1 To Len(firstDataXY)
+            diagXY = diagXY & Asc(mid$(firstDataXY, ci, 1)) & " "
+        Next ci
+        Err.Raise vbObjectError + 40, "XY_ParseFile", "No energy/intensity data blocks were found - not a recognized SpecsLab Prodigy .xy export." & vbCrLf & _
+            "[reader v2] file bytes: " & FileLen(path) & ", characters read: " & Len(txtXY) & ", lines: " & (UBound(lines) - LBound(lines) + 1) & ", comment lines: " & nCommentXY & vbCrLf & _
+            "first non-comment line: """ & firstDataXY & """" & vbCrLf & "character codes: " & diagXY
+    End If
+
+    ' finish the averages of repeated scans
+    For r = 1 To info.noReg
+        If info.regNCurves(r) > 1 Then
+            sumY = info.regY(r)
+            For n = 1 To info.regNpts(r)
+                sumY(n) = sumY(n) / info.regNCurves(r)
+            Next n
+            info.regY(r) = sumY
+        End If
+    Next r
+End Sub
+
+Function XY_BuildVamas(info As T_XYInfo, ByVal rFirst As Long, ByVal rLast As Long, ByVal srcName As String) As Variant
+' Builds VAMAS text for regions rFirst..rLast as a (rows x 1) Variant array,
+' line for line the same block template ImportSPE_OneFile writes (so every
+' fixed offset LoadVAMAS reads is unchanged) - only the values differ.
+    Dim nReg As Long, sumNpts As Long, totalLines As Long, r As Long, n As Long
+    Dim vmsArr() As Variant, rowIdx As Long, y() As Double
+    Dim species As String, transition As String, label As String
+    Dim minRow As Long, maxRow As Long, minV As Double, maxV As Double
+
+    nReg = rLast - rFirst + 1
+    For r = rFirst To rLast: sumNpts = sumNpts + info.regNpts(r): Next r
+    totalLines = 20 + 50 * nReg + sumNpts   ' 18-line file header + 2 trailer lines + 50 fixed lines/region
+    ReDim vmsArr(1 To totalLines, 1 To 1)
+
+    vmsArr(1, 1) = "VAMAS Surface Chemical Analysis Standard Data Transfer Format 1988 May 4"
+    vmsArr(2, 1) = "SPECS GmbH"
+    vmsArr(3, 1) = IIf(Len(info.analyzer) > 0, info.analyzer & " ", "SpecsLab Prodigy ")
+    vmsArr(4, 1) = " "
+    vmsArr(5, 1) = IIf(Len(info.yearStr) > 0, info.yearStr & info.monthStr & info.dayStr & " ", " ")
+    vmsArr(6, 1) = 3
+    vmsArr(7, 1) = "converted from SpecsLab Prodigy xy"
+    vmsArr(8, 1) = srcName & " "
+    vmsArr(9, 1) = " "
+    vmsArr(10, 1) = "NORM"
+    vmsArr(11, 1) = "REGULAR"
+    vmsArr(12, 1) = nReg & " "
+    vmsArr(13, 1) = 0: vmsArr(14, 1) = 0: vmsArr(15, 1) = 0: vmsArr(16, 1) = 0: vmsArr(17, 1) = 0
+    vmsArr(18, 1) = nReg & " "
+    rowIdx = 19
+
+    For r = rFirst To rLast
+        vmsArr(rowIdx, 1) = "Block No." & (r - rFirst + 1) & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "Sample ID : 1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.yearStr & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.monthStr & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.dayStr & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 2: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "EffWorkfunction: " & info.regWF(r) & " ScansAveraged: " & info.regNCurves(r) & " ": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regTech(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = IIf(Len(info.sourceName) > 0, info.sourceName, "unknown"): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regHv(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 90: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "FAT": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regPass(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 5: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regWF(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 200: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 200: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 270: rowIdx = rowIdx + 1
+
+        label = XY_SafeLabel(info.regName(r))
+        Call XY_SplitLabel(label, species, transition)
+        vmsArr(rowIdx, 1) = species: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = transition: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "-1": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = IIf(info.regIsBE(r), "Binding Energy", "Kinetic Energy"): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "eV": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regStart(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regStep(r): rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "Intensity": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "c/s": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = "pulse counting": rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 1: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 25: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 90: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = -0.002: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = 0: rowIdx = rowIdx + 1
+        vmsArr(rowIdx, 1) = info.regNpts(r): rowIdx = rowIdx + 1
+
+        minRow = rowIdx: rowIdx = rowIdx + 1   ' min/max ordinate placeholders, filled in after the data loop
+        maxRow = rowIdx: rowIdx = rowIdx + 1
+        y = info.regY(r)
+        minV = y(1): maxV = y(1)
+        For n = 1 To info.regNpts(r)
+            vmsArr(rowIdx, 1) = y(n)
+            rowIdx = rowIdx + 1
+            If y(n) < minV Then minV = y(n)
+            If y(n) > maxV Then maxV = y(n)
+        Next n
+        vmsArr(minRow, 1) = minV
+        vmsArr(maxRow, 1) = maxV
+    Next r
+
+    vmsArr(rowIdx, 1) = "end of experiment": rowIdx = rowIdx + 1
+    vmsArr(rowIdx, 1) = ""
+    XY_BuildVamas = vmsArr
+End Function
+
+Function XY_BaseName(ByVal path As String, ByRef destFolder As String) As String
+    Dim slashPos As Long, dotPos As Long, baseName As String
+    baseName = path
+    slashPos = InStrRev(baseName, backSlash)
+    If slashPos > 0 Then
+        destFolder = mid$(baseName, 1, slashPos)
+        baseName = mid$(baseName, slashPos + 1)
+    Else
+        destFolder = ""
+    End If
+    dotPos = InStrRev(baseName, ".")
+    If dotPos > 0 Then baseName = mid$(baseName, 1, dotPos - 1)
+    If Len(baseName) > 25 Then baseName = mid$(baseName, 1, 25)
+    XY_BaseName = baseName
+End Function
+
+Sub ImportXY()
+' Interactive import of one or more SpecsLab Prodigy .xy files (run from the
+' Macros menu, like ImportSPE): every region of a file goes into one combined
+' multi-block VAMAS sheet in the current workbook, then CLAM2 runs on it,
+' which lets LoadVAMAS split the regions into their own sheets/.txt files.
+    Dim OpenFileName As Variant, target As Variant
+    Dim wbName As String, errMsg As String
+
+    If Len(backSlash) = 0 Then
+        If Application.OperatingSystem Like "*Mac*" Then
+            backSlash = "/"
+        Else
+            backSlash = "\"
+        End If
+    End If
+
+    If backSlash = "/" Then
+        OpenFileName = Select_File_Or_Files_Mac("xy")
+    Else
+        If ActiveWorkbook Is Nothing Then
+        ElseIf mid$(ActiveWorkbook.Path, 1, 1) <> "\" Then
+            ChDrive mid$(ActiveWorkbook.Path, 1, 1)
+            ChDir ActiveWorkbook.Path
+        End If
+        OpenFileName = Application.GetOpenFilename(FileFilter:="SPECS Prodigy XY Files (*.xy;*.XY), *.xy;*.XY", Title:="Please select file(s)", MultiSelect:=True)
+    End If
+    If TypeName(OpenFileName) = "String" Then OpenFileName = Array(OpenFileName)
+    If Not IsArray(OpenFileName) Then Call RestoreAppState: Exit Sub
+    If UBound(OpenFileName) < 0 Then Call RestoreAppState: Exit Sub
+
+    wbName = ""     ' v9.07: no workbook open is fine - ImportXY_OneFile creates one
+    If Not ActiveWorkbook Is Nothing Then wbName = ActiveWorkbook.Name
+
+    For Each target In OpenFileName
+        errMsg = ImportXY_TryOne(CStr(target))
+        If Len(errMsg) > 0 Then MsgBox "Could not import """ & target & """: " & errMsg, vbExclamation, "ImportXY"
+    Next target
+
+    If WorkbookOpen(wbName) Then Workbooks(wbName).Activate
+End Sub
+
+Function ImportXY_TryOne(ByVal path As String) As String
+' Runs one file with its own error trap and returns "" or the error text, so
+' every file starts with a fresh handler (an On Error GoTo inside the caller's
+' loop stays in handler mode after the first failure without a Resume).
+    On Error GoTo ImportXY_Failed
+    Call ImportXY_OneFile(path)
+    Exit Function
+ImportXY_Failed:
+    ImportXY_TryOne = Err.Description
+    If Len(ImportXY_TryOne) = 0 Then ImportXY_TryOne = "error " & Err.Number
+End Function
+
+Sub ImportXY_OneFile(ByVal path As String)
+    Dim info As T_XYInfo, vmsArr As Variant, baseName As String, destFolder As String, sheetNameNew As String
+
+    Call XY_ParseFile(path, info)
+    baseName = XY_BaseName(path, destFolder)
+    vmsArr = XY_BuildVamas(info, 1, info.noReg, baseName)
+
+    If ActiveWorkbook Is Nothing Then
+        ' v9.07: run with no workbook open - make one and save it next to the
+        ' .xy file, so CLAM2 does not stop at a Save As dialog.
+        Workbooks.Add
+        If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(destFolder & baseName & ".xlsx"))
+        Application.DisplayAlerts = False
+        ActiveWorkbook.SaveAs Filename:=destFolder & baseName & ".xlsx", FileFormat:=xlOpenXMLWorkbook
+        Application.DisplayAlerts = True
+    End If
+
+    sheetNameNew = "Vamas_" & baseName
+    If ExistSheet(sheetNameNew) Then
+        Application.DisplayAlerts = False
+        Worksheets(sheetNameNew).Delete
+        Application.DisplayAlerts = True
+    End If
+    Worksheets.Add().Name = sheetNameNew
+    Worksheets(sheetNameNew).Activate
+    Range(Cells(1, 1), Cells(UBound(vmsArr, 1), 1)).Value = vmsArr
+
+    testMacro = vbNullString
+    Call CLAM2
+End Sub
+
+Sub XY_ImportSplit(ByVal path As String)
+' debugAll's batch modes (modex=1/2): one saved, analyzed workbook per region,
+' exactly as SPE_ImportSplit/SPE_WriteOneRegion do for .spe (see there for
+' why each region is its own workbook and why CLAM2 is trapped locally).
+    Dim info As T_XYInfo, baseName As String, destFolder As String
+    Dim r As Long, label As String, usedLabels As String, dup As Long, wbNameOnEntry As String
+
+    wbNameOnEntry = ""
+    If Not ActiveWorkbook Is Nothing Then wbNameOnEntry = ActiveWorkbook.Name
+    On Error GoTo XYImportSplit_Err
+    Call XY_ParseFile(path, info)
+    baseName = XY_BaseName(path, destFolder)
+
+    usedLabels = "|"
+    For r = 1 To info.noReg
+        label = XY_SafeLabel(info.regName(r))
+        ' two regions with the same name in one file would otherwise save over each other
+        dup = 1
+        Do While InStr(1, usedLabels, "|" & label & IIf(dup > 1, "_" & dup, "") & "|", vbTextCompare) > 0
+            dup = dup + 1
+        Loop
+        If dup > 1 Then label = label & "_" & dup
+        usedLabels = usedLabels & label & "|"
+
+        Call XY_WriteOneRegion(info, r, destFolder, baseName, label)
+        DoEvents    ' same settle-time breath between regions as SPE_ImportSplit
+    Next r
+
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    Exit Sub
+
+XYImportSplit_Err:
+    MsgBox "Could not import """ & path & """: " & Err.Description, vbExclamation, "debugAll: .xy import"
+    On Error Resume Next
+    If WorkbookOpen(wbNameOnEntry) Then Workbooks(wbNameOnEntry).Activate
+    On Error GoTo 0
+End Sub
+
+Sub XY_WriteOneRegion(info As T_XYInfo, ByVal r As Long, ByVal destFolder As String, ByVal baseName As String, ByVal regLabel As String)
+    Dim vmsArr As Variant, wbFileName As String, wbFullPath As String, sheetNameNew As String
+
+    vmsArr = XY_BuildVamas(info, r, r, baseName)
+    wbFileName = baseName & "_" & regLabel & ".xlsx"
+    wbFullPath = destFolder & wbFileName
+
+    Workbooks.Add
+    sheetNameNew = baseName & "_" & regLabel
+    If Len(sheetNameNew) > 25 Then sheetNameNew = mid$(sheetNameNew, 1, 25)
+    ActiveSheet.Name = "Vamas_" & sheetNameNew
+    If Application.OperatingSystem Like "*Mac*" Then grantFileAccess (Array(wbFullPath))
+    Application.DisplayAlerts = False
+    ActiveWorkbook.SaveAs Filename:=wbFullPath, FileFormat:=xlOpenXMLWorkbook
+    Application.DisplayAlerts = True
+
+    Range(Cells(1, 1), Cells(UBound(vmsArr, 1), 1)).Value = vmsArr
+
+    On Error GoTo CLAM2Err
+    testMacro = "debug"     ' batch mode: no interactive prompts (matches every other debugAll dispatch path)
+    Call CLAM2
+    testMacro = vbNullString
+    On Error GoTo 0
+    GoTo XY_WriteOneRegion_SaveAndClose
+
+CLAM2Err:
+    MsgBox "Region """ & regLabel & """ from """ & baseName & """ could not be fully analyzed: " & Err.Description & " (Err.Number=" & Err.Number & ")" & vbCrLf & "The raw region data was still saved to """ & wbFullPath & """; other regions in this file will continue to be processed.", vbExclamation, "debugAll: .xy import"
+    testMacro = vbNullString
+    Resume XY_WriteOneRegion_SaveAndClose
+
+XY_WriteOneRegion_SaveAndClose:
+    On Error GoTo 0     ' disarm CLAM2Err before closing (as in SPE_WriteOneRegion)
+    Application.DisplayAlerts = False
+    If WorkbookOpen(wbFileName) Then Workbooks(wbFileName).Close SaveChanges:=True
+    Application.DisplayAlerts = True
+End Sub
+
 Function WorkbookOpen(WorkBookName As String) As Boolean
 ' returns TRUE if the workbook is open
     WorkbookOpen = False
@@ -11290,7 +14546,7 @@ Function IntegrationTrapezoid(KnownXs As Variant, KnownYs As Variant) As Variant
     'Calculates the area under a curve using the trapezoidal rule.
     'KnownXs and KnownYs are the known (x,y) points of the curve.
     'By Christos Samaras : http://www.myengineeringworld.net
-    Dim n As Integer, rng As Range
+    Dim n As Long, rng As Range
     
     If Not TypeName(KnownXs) = "Range" Then    'Check if the X values are range.
         IntegrationTrapezoid = "Xs range is not valid"
@@ -11303,17 +14559,53 @@ Function IntegrationTrapezoid(KnownXs As Variant, KnownYs As Variant) As Variant
     End If
     
     IntegrationTrapezoid = 0
-    
-    For Each rng In KnownYs.Cells
-        If IsNumeric(rng.Value) = False Then
-            rng.Value = vbNullString
+
+    ' Bulk read/clear/write instead of one COM round trip per cell - the
+    ' original `For Each rng In KnownYs.Cells` plus per-cell KnownXs/KnownYs
+    ' .Cells(n,1) reads in the trapezoid loop below meant O(rows) individual
+    ' COM calls, and this function can run many times over up to thousands of
+    ' data points. Reading each range into an array once and writing back once
+    ' produces the same end state on the sheet with far fewer COM round trips.
+    Dim xs As Variant, ys As Variant, numX As Long, numY As Long
+    numY = KnownYs.Rows.Count
+    If numY = 1 Then
+        If IsNumeric(KnownYs.Value) = False Then KnownYs.Value = vbNullString
+        ys = KnownYs.Value
+    Else
+        ' v9.07: clear ONLY the non-numeric cells, one by one, exactly as the
+        ' original (v8.53) For Each loop did. The v9.01 bulk version wrote the
+        ' whole array back (KnownYs.Value = ys), which silently replaced every
+        ' formula in the Y range with its current value - e.g. a Fit sheet's
+        ' peak columns, which FitError integrates again after perturbing the
+        ' peak parameters - and left "" (a String) in ys, which raises Type
+        ' mismatch in the sum below. A cleared cell reads back as Empty (= 0),
+        ' so Empty is what goes into ys here.
+        ys = KnownYs.Value
+        For n = 1 To numY
+            If IsNumeric(ys(n, 1)) = False Then
+                KnownYs.Cells(n, 1).Value = vbNullString
+                ys(n, 1) = Empty
+            End If
+        Next n
+    End If
+
+    numX = KnownXs.Rows.Count
+
+    If numX > 1 Then
+        If numX = numY Then
+            xs = KnownXs.Value
+            For n = 1 To numX - 1
+                IntegrationTrapezoid = IntegrationTrapezoid + Abs(0.5 * (xs(n + 1, 1) - xs(n, 1)) * (ys(n, 1) + ys(n + 1, 1)))
+            Next n
+        Else
+            ' Row-count mismatch shouldn't normally happen - fall back to the
+            ' original cell-by-cell behavior rather than guessing an alignment.
+            For n = 1 To numX - 1
+                IntegrationTrapezoid = IntegrationTrapezoid + Abs(0.5 * (KnownXs.Cells(n + 1, 1) _
+                - KnownXs.Cells(n, 1)) * (KnownYs.Cells(n, 1) + KnownYs.Cells(n + 1, 1)))
+            Next n
         End If
-    Next
-    
-    For n = 1 To KnownXs.Rows.Count - 1
-        IntegrationTrapezoid = IntegrationTrapezoid + Abs(0.5 * (KnownXs.Cells(n + 1, 1) _
-        - KnownXs.Cells(n, 1)) * (KnownYs.Cells(n, 1) + KnownYs.Cells(n + 1, 1)))
-    Next n
+    End If
 End Function
 
 Sub SolverInstall1()
@@ -11386,6 +14678,31 @@ Function Select_File_Or_Files_Mac(ext As String) As Variant
         FileFormat = "{""public.plain-text"","" public.comma-separated-values-text""}"
     ElseIf ext = "txt" Or ext = "mca" Then
         FileFormat = "{""public.plain-text""}"
+    ElseIf ext = "spe" Or ext = "vgd" Or ext = "xy" Then
+        ' Neither PHI MultiPak's .spe nor Thermo Avantage's .vgd has a dedicated
+        ' macOS UTI (they're proprietary formats with no Apple-registered type).
+        ' Using "public.data" (the root binary-data UTI every file conforms to)
+        ' avoids silently breaking the picker by guessing at a specific-but-
+        ' wrong UTI (combining several specific UTIs in one "choose file of
+        ' type" list is known to silently break this AppleScript picker).
+        FileFormat = "{""public.data""}"
+    ElseIf ext = "spevgdtxt" Then
+        ' debugAll's batch picker needs to offer .txt/.csv (its original
+        ' scope) plus .spe/.vgd in one dialog. Same reasoning as the "spe"/
+        ' "vgd" case above: .spe/.vgd have no dedicated UTI, and combining
+        ' several specific UTIs in one list is known to silently break this
+        ' picker - so use "public.data" alone here too, same as that case,
+        ' rather than trying to list "public.plain-text"/"public.data"
+        ' together.
+        ' Also explicitly listing the .xlsx UTI (already independently
+        ' proven to work alone via the "xlsx" case above) alongside
+        ' "public.data" here - a UTI list in "choose file of type" is an OR
+        ' filter, so this can only WIDEN what's selectable, never narrow it,
+        ' unlike the risky combination described above. Removes any doubt
+        ' about whether an already-converted/output .xlsx sitting in the
+        ' same folder as raw files is reliably selectable through this same
+        ' combined picker.
+        FileFormat = "{""public.data"",""org.openxmlformats.spreadsheetml.sheet""}"
     End If
 
     ' Set to True if you only want to be able to select one file
@@ -11401,15 +14718,13 @@ Function Select_File_Or_Files_Mac(ext As String) As Variant
     'This is Mac Excel 2016
     If OneFile = True Then
         MyScript = _
-            "set theFile to (choose file of type" & _
-            " " & FileFormat & " " & _
+            "set theFile to (choose file " & IIf(Len(FileFormat) > 0, "of type " & FileFormat & " ", "") & _
             "with prompt ""Please select a file"" default location alias """ & _
             MyPath & """ without multiple selections allowed) as string" & vbNewLine & _
             "return posix path of theFile"
     Else
         MyScript = _
-            "set theFiles to (choose file of type" & _
-            " " & FileFormat & " " & _
+            "set theFiles to (choose file " & IIf(Len(FileFormat) > 0, "of type " & FileFormat & " ", "") & _
             "with prompt ""Please select a file or files"" default location alias """ & _
             MyPath & """ with multiple selections allowed)" & vbNewLine & _
             "set thePOSIXFiles to {}" & vbNewLine & _
@@ -11542,6 +14857,131 @@ Function grantFileAccess(filePermissionCandidates)
     On Error Resume Next
     grantFileAccess = GrantAccessToMultipleFiles(filePermissionCandidates) 'returns true if access granted, false otherwise_
     On Error GoTo 0
+End Function
+
+Function GetUniqueParentFolders(paths As Variant) As Variant
+' The native GrantAccessToMultipleFiles call inside grantFileAccess (above)
+' shows its own macOS file picker for the user to confirm/grant access -
+' and for extensions macOS has no registered document type for (.spe/.vgd/
+' .vms/.iso are all proprietary, unregistered formats - the same reason
+' Select_File_Or_Files_Mac had to fall back to the generic "public.data" UTI
+' for them), that picker can show the target files as ungrantable/
+' unselectable, leaving the user stuck on a second dialog with no file they
+' can pick and no way to click through it. A folder is always selectable
+' there regardless of what file types it contains, and granting access to a
+' folder covers every file inside it for the rest of this Excel session - so
+' request access one parent folder at a time instead of one (possibly
+' unselectable) file at a time. This is broader than needed for ordinary
+' extensions (txt/csv/xlsx) - granting the containing folder is a superset
+' of granting the individual file - so GetGrantTargets (below) only routes
+' files through this function for the extensions that actually require the
+' folder-level workaround, and grants everything else by its own exact path
+' instead (see GetGrantTargets's own comment for why that distinction
+' matters, not just "works either way").
+    Dim result() As String, cnt As Long, i As Long, p As String, folder As String, found As Boolean, k As Long
+
+    If Not IsArray(paths) Then
+        GetUniqueParentFolders = paths
+        Exit Function
+    End If
+
+    cnt = 0
+    ReDim result(0 To UBound(paths) - LBound(paths))
+    For i = LBound(paths) To UBound(paths)
+        p = CStr(paths(i))
+        If InStrRev(p, "/") > 0 Then
+            folder = mid$(p, 1, InStrRev(p, "/"))
+        Else
+            folder = p
+        End If
+
+        found = False
+        For k = 0 To cnt - 1
+            If result(k) = folder Then
+                found = True
+                Exit For
+            End If
+        Next k
+
+        If Not found Then
+            result(cnt) = folder
+            cnt = cnt + 1
+        End If
+    Next i
+
+    If cnt = 0 Then
+        GetUniqueParentFolders = paths
+    Else
+        ReDim Preserve result(0 To cnt - 1)
+        GetUniqueParentFolders = result
+    End If
+End Function
+
+Function GetGrantTargets(paths As Variant) As Variant
+' debugAll's own file-picker step used to call grantFileAccess on EVERY
+' selected file, ordinary formats included, on the theory that re-granting
+' an already-granted exact path is a silent no-op. It is not:
+' GrantAccessToMultipleFiles (the underlying helper grantFileAccess calls)
+' has no way to check "is this already accessible" - it always shows its
+' own native file-chooser panel to establish a security-scoped bookmark,
+' regardless of whether the user already selected that exact file a moment
+' earlier in Select_File_Or_Files_Mac's own AppleScript picker. That picker's
+' own selection already grants this session transient access sufficient for
+' Workbooks.Open on ordinary formats (.txt/.xls/.xlsx/.csv/.mca/...) - no
+' further grant call is needed for those at all, and making one anyway is
+' exactly what produced the "additional selection dialogue" users kept
+' hitting right after choosing files: a second, redundant file-chooser, not
+' a simple Allow/Deny prompt.
+'
+' Only .spe/.vgd/.vms/.iso genuinely need an explicit grant, because their
+' own file-reading code (ReadFileBytes / VMS_ImportSplit) uses low-level VBA
+' `Open ... For Binary`/`Open ... For Input`, which falls outside Excel's
+' normal document-opening entitlements and needs a real sandbox extension -
+' and being proprietary/unregistered formats with no macOS UTI, macOS's own
+' Grant Access dialog can't even display the individual file as a selectable
+' item, so the PARENT FOLDER (via GetUniqueParentFolders, above) is the only
+' thing that CAN be granted for them.
+'
+' Returns an array of parent folders to grant for just those files, or
+' Empty when the selection contains none of them - callers must check
+' IsArray() on the result before calling grantFileAccess, since calling it
+' with nothing to grant would itself show a picker with nothing meaningful
+' to select.
+    Dim proprietaryExt As String
+    proprietaryExt = ",spe,vgd,vms,iso,"
+
+    If Not IsArray(paths) Then
+        GetGrantTargets = Empty
+        Exit Function
+    End If
+
+    Dim needFolders() As String, needFoldersCnt As Long
+    Dim i As Long, p As String, ext As String, dotPos As Long
+
+    ReDim needFolders(0 To UBound(paths) - LBound(paths))
+    needFoldersCnt = 0
+
+    For i = LBound(paths) To UBound(paths)
+        p = CStr(paths(i))
+        dotPos = InStrRev(p, ".")
+        If dotPos > 0 Then
+            ext = LCase$(mid$(p, dotPos + 1))
+        Else
+            ext = ""
+        End If
+
+        If InStr(1, proprietaryExt, "," & ext & ",", vbTextCompare) > 0 Then
+            needFolders(needFoldersCnt) = p
+            needFoldersCnt = needFoldersCnt + 1
+        End If
+    Next i
+
+    If needFoldersCnt = 0 Then
+        GetGrantTargets = Empty
+    Else
+        ReDim Preserve needFolders(0 To needFoldersCnt - 1)
+        GetGrantTargets = GetUniqueParentFolders(needFolders)
+    End If
 End Function
 
 
